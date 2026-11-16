@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+// SPDX-License-Identifier: Apache-2.0
+//
+// plms configuration that runs mtouch with the GT911 driver as a service.
+// Check it with "plms -d <this file>"; start it as root with
+// "plms -s gt911_touch <this file>".
+//
+// /data/gt911 is the directory with libmtouch-gt911.so and the mtouch
+// configuration; change it in both lines that name it. docs/usage.md
+// describes each setting.
+
+component "gt911_touch" {
+    task "main" {
+        // mtouch starts as root, which it needs to connect to Screen,
+        // and switches to qnxuser once the driver has started.
+        command = "/system/bin/mtouch"
+        args = "-U qnxuser -c /data/gt911/mtouch.conf"
+        env = ["LD_LIBRARY_PATH=/data/gt911:/proc/boot:/system/lib:/system/lib/dll"]
+        // The driver needs the GPIO resource manager and the I2C bus.
+        waitfor_pathname("/dev/gpio/msg", 100, 10000)
+        waitfor_pathname("/dev/i2c1", 100, 10000)
+        exec()
+    }
+    task "recovery" {
+        // Start mtouch again whenever it ends.
+        repair = "RESTART"
+        max_tries = 5
+        wait_time = 500
+    }
+    start_sequence = ["main"]
+}

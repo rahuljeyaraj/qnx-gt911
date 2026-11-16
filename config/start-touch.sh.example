@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Starts the GT911 driver as a service at the end of system start-up, in
+# place of the system's own mtouch. Run it as root and in the background
+# from the last start-up script. On the Raspberry Pi 4 Quick Start Target
+# Image that is /system/etc/startup/post_startup.sh: add the line
+#
+#   /data/gt911/start-touch.sh &
+#
+# before its final "exit 0". docs/usage.md describes the setup.
+
+# Directory with libmtouch-gt911.so, mtouch.conf, plms.conf (from
+# config/plms.conf.example), and plms with libplms.so.1 when the system
+# image has no plms.
+D=/data/gt911
+
+exec >>$D/start-touch.log 2>&1 </dev/null
+echo "$(date): start-touch"
+
+for p in /dev/gpio/msg /dev/i2c1 /dev/screen; do
+	if ! waitfor $p 60; then
+		echo "$p did not appear; mtouch not replaced"
+		exit 1
+	fi
+done
+
+# Only one mtouch can serve Screen. Stop the system's by its process ID:
+# "slay mtouch" would stop every mtouch, including one started by plms.
+for p in $(pidin -F "%a %A" |
+    awk '$2 == "mtouch" && /system\/config\/mtouch.conf/ { print $1 }'); do
+	echo "stopping the system's mtouch, process $p"
+	kill $p
+done
+
+PATH=$D:$PATH LD_LIBRARY_PATH=$D:/proc/boot:/system/lib:/system/lib/dll \
+    plms -s gt911_touch $D/plms.conf &
+echo "plms started, process $!"
