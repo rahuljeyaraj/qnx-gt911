@@ -15,19 +15,21 @@
 #   addr=0x5d       I2C address of the controller: 0x5d or 0x14
 #   int_gpio=4      GPIO (BCM number, 0-27) wired to the controller's INT
 #   rst_gpio=27     GPIO (BCM number, 0-27) wired to the controller's RESET
-#   width=800       width reported to mtouch, in touch units
-#   height=480      height reported to mtouch, in touch units
+#   width, height   size reported to mtouch, in touch units; default:
+#                   the controller's resolution (after swap_xy)
 #   swap_xy=0       1: swap the X and Y axes
 #   invert_x=0      1: mirror the X axis
 #   invert_y=0      1: mirror the Y axis
-#   max_touch=5     number of touch points reported, 1-5
+#   max_touch       number of touch points reported, 1-5; default: the
+#                   controller's setting
 #   cfg_write=0     1: let the driver write x_max, y_max, max_touch and
 #                   int_mode into the controller's configuration
 #   x_max, y_max    controller resolution to write (with cfg_write=1)
 #   int_mode        INT mode to write (with cfg_write=1): 0 rising edge,
 #                   1 falling edge, 2 low level, 3 high level
 #   priority=21     priority of the driver's thread, 1-255
-#   verbose=0       1: log the settings at start-up
+#   verbose=0       1: log the settings at start-up and the counters
+#                   when they change
 #
 # "display = 1" attaches the touch screen to Screen's display 1.
 
