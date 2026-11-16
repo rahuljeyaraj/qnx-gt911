@@ -12,4 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Build system and an empty mtouch plug-in.
+
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# mtouch configuration for one GT911 touch controller on a Raspberry Pi 4B.
+# Start mtouch with it: mtouch -c <this file>
+#
+# "driver = gt911" makes mtouch load libmtouch-gt911.so; when the file is
+# not in /system/lib, put its directory in LD_LIBRARY_PATH.
+#
+# "options" is one line of key=value pairs separated by commas, without
+# spaces. An unknown key or a bad value stops the driver from starting;
+# the log says which. All keys, with their defaults:
+#
+#   i2c=/dev/i2c1   I2C device the controller is on
+#   addr=0x5d       I2C address of the controller: 0x5d or 0x14
+#   int_gpio=4      GPIO (BCM number, 0-27) wired to the controller's INT
+#   rst_gpio=27     GPIO (BCM number, 0-27) wired to the controller's RESET
+#   width=800       width reported to mtouch, in touch units
+#   height=480      height reported to mtouch, in touch units
+#   swap_xy=0       1: swap the X and Y axes
+#   invert_x=0      1: mirror the X axis
+#   invert_y=0      1: mirror the Y axis
+#   max_touch=5     number of touch points reported, 1-5
+#   cfg_write=0     1: let the driver write x_max, y_max, max_touch and
+#                   int_mode into the controller's configuration
+#   x_max, y_max    controller resolution to write (with cfg_write=1)
+#   int_mode        INT mode to write (with cfg_write=1): 0 rising edge,
+#                   1 falling edge, 2 low level, 3 high level
+#   priority=21     priority of the driver's thread, 1-255
+#   verbose=0       1: log the settings at start-up
+#
+# "display = 1" attaches the touch screen to Screen's display 1.
+
+begin mtouch
+  driver = gt911
+  display = 1
+  options = i2c=/dev/i2c1,addr=0x5d,int_gpio=4,rst_gpio=27
+end mtouch
