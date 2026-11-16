@@ -8,8 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 The driver is a plug-in for QNX's touch service, `mtouch`. mtouch reads
 a configuration file, loads `libmtouch-<driver>.so` for each section,
 and passes the touches the plug-in reports on to Screen. This page
-describes the configuration, how to run the driver, and the build with
-a simulated GT911 for trying the driver without a touch panel.
+describes the configuration, how to run the driver, what it does when
+the panel or its wiring fails, and the build with a simulated GT911 for
+trying the driver without a touch panel.
 
 ## The mtouch.conf section
 
@@ -53,7 +54,7 @@ system log (`slog2info`) says which option is wrong.
 | `x_max`, `y_max` | keep | chip resolution to write (with `cfg_write=1`) |
 | `int_mode` | keep | INT mode to write (with `cfg_write=1`): `0` rising edge, `1` falling edge, `2` low level, `3` high level |
 | `priority` | `21` | priority of the driver's thread, 1-255 |
-| `verbose` | `0` | `1`: log the settings at start-up and the counters whenever they change |
+| `verbose` | `0` | `1`: log the settings at start-up, and the counters once a second when a fault counter has changed |
 | `backend` | `i2c` | `sim`: use the simulated GT911 instead of the I2C bus and the GPIO pins; only in a build with `SIM=1` |
 | `sim_script` | none | with `backend=sim`: scenario file the simulated chip plays from the start |
 | `sim_ctl` | none | with `backend=sim`: control file, read once a second, run and deleted |
@@ -124,19 +125,90 @@ the one connected to Screen. As root:
 4. To go back, stop that mtouch by its pid and start the system's one
    again exactly as it was started.
 
+Stop the driver's mtouch while no finger is on the panel; see "Known
+limitations".
+
+### Running under plms
+
+QNX's platform lifecycle manager, `plms`, can start mtouch with the
+driver once the I2C and GPIO resource managers are up, and start it
+again if it ends. A component for it:
+
+```
+component "gt911_touch" {
+    task "main" {
+        command = "/system/bin/mtouch"
+        args = "-c <dir>/mtouch.conf"
+        env = ["LD_LIBRARY_PATH=<dir>:/proc/boot:/system/lib:/system/lib/dll"]
+        waitfor_pathname("/dev/gpio/msg", 100, 10000)
+        waitfor_pathname("/dev/i2c1", 100, 10000)
+        exec()
+    }
+    task "recovery" {
+        repair = "RESTART"
+        max_tries = 5
+        wait_time = 500
+    }
+    start_sequence = ["main"]
+}
+```
+
+- Stop the system's mtouch first, as above: only one mtouch can serve
+  Screen.
+- Check the file with `plms -d <file>`, then start the component as
+  root with `plms -s gt911_touch <file>`.
+- With `repair = "RESTART"`, plms starts mtouch again when it ends.
+  Screen applications that are running get touches again from the new
+  mtouch without being restarted. The plms documentation describes
+  `max_tries` and `wait_time`.
+- If plms itself is started with `LD_LIBRARY_PATH` set, put the
+  driver's directory in that path too.
+- Stopping plms does not stop the mtouch it started; stop that one too,
+  by its pid.
+
 ### What the driver logs
 
 All lines go to the system log under `gt911`:
 
 - At start-up, one line with the chip's firmware, address, resolution,
-  number of points and INT edge, and the driver version.
-- If the driver does not start, the reason, then
-  `driver <version> not started`. mtouch may go on running without the
-  driver, so check the log after starting it.
-- Faults: failed report reads, reports with a bad point count, more
-  fingers than `max_touch`, a chip that re-initialised itself. Each kind
-  is logged at most a few times a second; the rest are counted.
+  number of points and INT edge, and the driver version. If the chip
+  does not answer, the reason and
+  `GT911 not answering yet; until it does, mtouch gets <w>x<h>, <n> points`.
+- If the driver does not start (a bad option, a chip that is not a
+  GT911, no size known), the reason, then `driver <version> not
+  started`. mtouch may go on running without the driver, so check the
+  log after starting it.
+- Every change of state, with its reason, such as
+  `RUN -> RECOVERY: I2C transfers failed`, followed by the counters.
+- Faults: failed report reads and ESD checks, reports with a bad point
+  count, more fingers than `max_touch`. Each kind is logged at most a
+  few times a second; the rest are counted.
 - When the driver stops, its counters.
+
+## Recovery
+
+The driver recovers from faults of the panel and its wiring by itself;
+[architecture.md](architecture.md#faults) has the details. What you see:
+
+| What happens | What the driver does | In the log |
+|---|---|---|
+| A single I2C transfer fails | reads the report again when the chip signals it again | `report read failed` |
+| The panel is unplugged, or stops answering | lifts every finger, resets the chip every second until it answers, then reports touches again | `RUN -> RECOVERY: I2C transfers failed`, later `RECOVERY -> RUN: chip set up again` |
+| The chip re-initialises itself, as after an electrostatic discharge | lifts every finger, sets the chip up again | `RUN -> REINIT: …`, `REINIT -> RUN: …` |
+| INT edges stop arriving | reads the reports on a timer until INT pulses come again | `RUN -> POLL: …`, `POLL -> RUN: INT pulses again` |
+| INT pulses with no report behind them | lifts every finger, resets the chip | `RUN -> RECOVERY: INT pulses with no report (INT storm)` |
+| The panel is not there when mtouch starts | starts anyway and retries every second; tells mtouch the chip's size once it answers | `INIT -> RECOVERY: the chip did not start`, later `touch area now <w>x<h>, <n> points` |
+
+The counters after each change say how many of each fault were seen.
+
+## Known limitations
+
+- The driver lifts the fingers that are down when mtouch unloads it. If
+  mtouch ends without unloading the driver, for example when it
+  crashes, a finger that was down then can stay down in Screen until
+  the next touch on the same contact ID, and the INT and RESET pins
+  stay as the driver set them.
+- One GT911 per mtouch section.
 
 ## The simulator build
 
@@ -167,8 +239,10 @@ options are not used.
 
 ### Scenario files
 
-`sim_script` names a scenario that starts when the driver starts. One
-command per line:
+`sim_script` names a scenario that starts when the driver starts,
+before it first talks to the simulated chip, so a scenario that begins
+with `0 mute <ms>` starts with the panel unplugged. One command per
+line:
 
 ```
 <delay_ms> <command> [arguments]

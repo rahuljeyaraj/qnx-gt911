@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel that is not there at start-up does not stop the driver: it
   starts once the panel answers. State changes and counters are
   logged.
-- Documentation: configuration and options (`docs/usage.md`) and tests
-  (`docs/testing.md`).
+- Documentation: configuration and options (`docs/usage.md`), tests
+  (`docs/testing.md`), the layers and the state machine
+  (`docs/architecture.md`), and running the driver under plms.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

@@ -11,10 +11,10 @@ I2C bus and pins with the check tool. Each check below says what passes.
 
 ## Host tests
 
-The GT911 protocol layer, the contact tracking, the simulated GT911,
-its scenario player and the simulator backend of the plug-in are plain
-C99. They are tested with gcc on the build machine, against the
-simulated chip:
+The GT911 protocol layer, the contact tracking, the state machine, the
+driver core, the simulated GT911, its scenario player and the simulator
+backend of the plug-in are plain C99. They are tested with gcc on the
+build machine, against the simulated chip:
 
 ```sh
 make check
@@ -45,6 +45,16 @@ What they cover:
 - The simulator backend: its clock, INT events only while INT is armed,
   scenario and control lines, and the example scenario in
   [config/](../config/sim.script.example) played through the contacts.
+- The state machine: every transition and threshold.
+- Recovery: the driver core runs against each fault of the simulated
+  chip the way the plug-in's event thread runs it, with a finger down:
+  a chip that re-initialises itself, an unplugged panel (with and
+  without a finger down, and at start-up), lost transfers below and at
+  the limit, a failed status clear, SDA held low, an INT storm, INT
+  edges that stop and start again, a bad report. Each test checks that
+  no finger is left down while no reports are read, that the driver
+  comes back by itself, that a retry is logged once, and that the
+  configuration is not written again after a recovery.
 
 ## The plug-in with the simulated GT911
 
@@ -96,14 +106,30 @@ Then read `slog2info`; stop mtouch with `kill <pid>`.
 | `invert_x=1,invert_y=1` | `x 699 y 429`, `x 599 y 419`, `x 499 y 409` |
 | `foo=1` | `unknown option 'foo'`, `driver <version> not started` |
 
-**Faults**, through the control file while mtouch runs:
+**Faults**, through the control file while mtouch runs the example
+scenario, with one more finger held down (`echo "0 down 9 700 100" >
+ctl` first). Write each line, wait until the driver is back in `RUN`,
+then write the next:
 
 | Control line | Pass |
 |---|---|
-| `0 esd` | `the chip re-initialised itself (ESD check)`; the counters show `ESD re-inits 1` |
-| `0 down 5 700 400` then `100 bad` | `dropped a report with more points than the chip reports`; the finger stays at `700,400` |
-| `0 nack 3` (finger down) | three `report read failed` lines, then the finger goes on |
-| `0 up 5` then `0 jump` in one file | `line 2 is not a command`; the finger stays down |
+| `0 esd` | `RUN -> REINIT: the chip re-initialised itself (ESD check)`, then `REINIT -> RUN: chip set up again`; the counters show `ESD re-inits 1` |
+| `0 mute 10000` | at the next tick `RUN -> RECOVERY: I2C transfers failed (ESD check)` and one `no answer at 0x5d or 0x14` line, nothing more while the panel is away, then `RECOVERY -> RUN: chip set up again` |
+| `0 nack 2` | two `report read failed` lines; no change of state |
+| `0 nack 5` | `RUN -> RECOVERY: I2C transfers failed`, then back in `RUN` |
+| `0 stuck 5000` | `RUN -> POLL: reports waiting with no INT pulse`, then `POLL -> RUN: INT pulses again` |
+| `0 storm 100` | `RUN -> RECOVERY: INT pulses with no report (INT storm)`, then back in `RUN`; the counters show `INT storms 1` |
+| `0 sda` | `RUN -> RECOVERY: I2C transfers failed`, then back in `RUN` after one retry |
+| `100 bad` | `dropped a report with more points than the chip reports`; no change of state |
+| `0 up 5` then `0 jump` in one file | `line 2 is not a command`; nothing runs |
+
+**Panel unplugged at start-up**: a scenario that begins with
+`0 mute 4000`. **Pass:** `INIT -> RECOVERY: the chip did not start` and
+`GT911 not answering yet`, then `touch area now 800x480, 5 points` and
+`RECOVERY -> RUN: chip set up again`, and the scenario's touches.
+
+After `kill <pid>` of an mtouch started with `-d`: `Detaching mtouch
+driver`, then the counters, and mtouch ends.
 
 ### With Screen
 
@@ -128,6 +154,26 @@ Afterwards start the system's mtouch again exactly as before.
 a `scaling` line, the tap at `400,240` arrives in the middle of the
 display; with a `scaling` file whose line for the display's resolution
 says `mode=direct`, it arrives at `400,240`.
+
+**A fault with a finger down**: a scenario with only `0 down 0 400 240`,
+then `0 mute 10000` through the control file. **Pass:** the
+application gets one RELEASE for that touch ID when the driver enters
+`RECOVERY`, no event while the panel is away, and a new TOUCH once the
+driver is back in `RUN`.
+
+**Panel unplugged at start-up**, with a scenario of `0 mute 4000` and
+`0 down 0 200 100`. **Pass:** the first event is a TOUCH at the
+position the mapping gives for `200,100`.
+
+### Under plms
+
+As root, with the system's mtouch stopped, start the component from
+[usage.md](usage.md#running-under-plms) with the configuration above
+and a Screen application that logs touches. Kill the driver's mtouch
+with `kill -SEGV <pid>`, twice. **Pass:** each time plms starts a new
+mtouch (a new pid), and the application, still running, gets the
+scenario's touches again. Afterwards stop plms, then its mtouch, and
+start the system's mtouch again.
 
 ## The Pi's I2C bus and pins
 
