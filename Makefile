@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the mtouch plug-in libmtouch-gt911.so for QNX SDP 8.0 (aarch64le)
+# with qcc, and runs the host unit tests. See docs/build.md.
+#
+#   make          build build/aarch64le/libmtouch-gt911.so (needs the SDP
+#                 environment: source <sdp>/qnxsdp-env.sh)
+#   make check    build and run the host tests (gcc, no SDP needed)
+#   make clean    remove build/
+#   make help     list the targets
+
+# mtouch loads libmtouch-<driver>.so for "driver = <driver>" in
+# mtouch.conf, so the file has no version suffix. The soname has one.
+NAME	= libmtouch-gt911.so
+SONAME	= $(NAME).1
+OUT	= build/aarch64le
+TARGET	= $(OUT)/$(NAME)
+
+QCC	= qcc -Vgcc_ntoaarch64le
+NM	= ntoaarch64-nm
+
+# Each source file is built with one of two flag sets:
+#   QNX   mtouch glue; QNX OS and mtouch (input/) headers
+#   PORT  portable C99; no OS headers, also built by the host tests
+QNX_SRCS = src/gt911_mtouch.c
+PORT_SRCS = src/gt911_report.c
+
+QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
+PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
+
+# Only the two entry points mtouch looks up are visible outside the
+# plug-in.
+COMMON_CFLAGS = -O2 -g -fPIC -fvisibility=hidden $(DEPFLAGS)
+EXPORTS	= mtouch_driver_init mtouch_driver_fini
+# Header dependencies. qcc ignores a bare -MMD, so pass it to the
+# preprocessor directly, which also needs the object name (-MT).
+DEPFLAGS = -Wp,-MMD,$(@:.o=.d),-MP,-MT,$@
+# The mtouch functions the plug-in calls are resolved from the mtouch
+# process that loads it, so no library is linked for them.
+LDFLAGS = -shared -Wl,-h$(SONAME)
+
+QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
+PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
+OBJS	= $(QNX_OBJS) $(PORT_OBJS)
+
+.DEFAULT_GOAL = all
+.PHONY: all check clean help
+# qcc can leave a partial object behind when the compiler fails.
+.DELETE_ON_ERROR:
+
+# Goals that run qcc. check, clean and help work without the SDP.
+QCC_GOALS = $(filter-out check clean help,$(or $(MAKECMDGOALS),all))
+
+ifneq ($(QCC_GOALS),)
+ifeq ($(QNX_TARGET),)
+$(error QNX_TARGET is not set. Run "source <sdp>/qnxsdp-env.sh" first; see docs/build.md)
+endif
+endif
+
+all: $(TARGET)
+
+# The symbol check fails the build if an entry point is not exported or
+# if any other symbol of the driver is.
+$(TARGET): $(OBJS)
+	$(QCC) $(LDFLAGS) -o $@ $(OBJS)
+	@syms=$$($(NM) -D --defined-only $@ | tr -d '\r'); \
+	for s in $(EXPORTS); do \
+		echo "$$syms" | grep -qw "$$s" || \
+		    { echo "$@: $$s is not exported" >&2; rm -f $@; exit 1; }; \
+	done; \
+	if echo "$$syms" | grep -E ' (gt911|sim)_' >&2; then \
+		echo "$@: exports the symbols above" >&2; rm -f $@; exit 1; \
+	fi
+
+$(QNX_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -c -o $@ $<
+
+$(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
+
+$(OUT):
+	mkdir -p $@
+
+check:
+	$(MAKE) -C tests check
+
+clean:
+	rm -rf build
+
+help:
+	@echo "Targets:"
+	@echo "  all    build $(TARGET)"
+	@echo "         (default; needs the QNX SDP)"
+	@echo "  check  build and run the host tests (needs gcc)"
+	@echo "  clean  remove build/"
+
+# Header dependencies from the last qcc build. Read only for qcc goals: on
+# Windows they hold drive-letter paths that other hosts' make rejects.
+ifneq ($(QCC_GOALS),)
+-include $(OBJS:.o=.d)
+endif
