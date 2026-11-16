@@ -24,5 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - QNX platform layer: I2C through the QNX I2C framework, the INT and
   RESET pins and INT events through rpi_gpio. The plug-in does not use
   it yet.
+- `gt911-check`, a tool for the Raspberry Pi 4 that checks the I2C bus
+  and the INT and RESET pins and reads the GT911.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

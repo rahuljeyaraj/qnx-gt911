@@ -4,9 +4,9 @@
 # Builds the mtouch plug-in libmtouch-gt911.so for QNX SDP 8.0 (aarch64le)
 # with qcc, and runs the host unit tests. See docs/build.md.
 #
-#   make          build build/aarch64le/libmtouch-gt911.so (needs the SDP
-#                 environment, source <sdp>/qnxsdp-env.sh, and
-#                 RPI_GPIO_INC)
+#   make          build build/aarch64le/libmtouch-gt911.so and the Pi
+#                 check tool gt911-check (needs the SDP environment,
+#                 source <sdp>/qnxsdp-env.sh, and RPI_GPIO_INC)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 #   make help     list the targets
@@ -17,6 +17,7 @@ NAME	= libmtouch-gt911.so
 SONAME	= $(NAME).1
 OUT	= build/aarch64le
 TARGET	= $(OUT)/$(NAME)
+TOOL	= $(OUT)/gt911-check
 
 # Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
 # (<checkout>/resmgr/public). Required: the header is not in the SDP and
@@ -28,8 +29,8 @@ QCC	= qcc -Vgcc_ntoaarch64le
 NM	= ntoaarch64-nm
 
 # Each source file is built with one of two flag sets:
-#   QNX   mtouch glue and QNX platform code; QNX OS and mtouch (input/)
-#         headers
+#   QNX   mtouch glue, QNX platform code and tools; QNX OS and mtouch
+#         (input/) headers
 #   PORT  portable C99; no OS headers, also built by the host tests
 QNX_SRCS = src/gt911_mtouch.c src/gt911_qnx.c
 PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c
@@ -51,6 +52,9 @@ LDFLAGS = -shared -Wl,-h$(SONAME)
 QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
 PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
 OBJS	= $(QNX_OBJS) $(PORT_OBJS)
+# The tool links the platform layer and the protocol layer of the
+# plug-in build, but not the mtouch glue.
+TOOL_OBJS = $(OUT)/gt911-check.o $(OUT)/gt911_qnx.o $(PORT_OBJS)
 
 .DEFAULT_GOAL = all
 .PHONY: all check clean help
@@ -72,7 +76,7 @@ $(error $(RPI_GPIO_INC)/sys/rpi_gpio.h not found. RPI_GPIO_INC must name <checko
 endif
 endif
 
-all: $(TARGET)
+all: $(TARGET) $(TOOL)
 
 # The symbol check fails the build if an entry point is not exported or
 # if any other symbol of the driver is.
@@ -87,8 +91,14 @@ $(TARGET): $(OBJS)
 		echo "$@: exports the symbols above" >&2; rm -f $@; exit 1; \
 	fi
 
+$(TOOL): $(TOOL_OBJS)
+	$(QCC) -o $@ $(TOOL_OBJS)
+
 $(QNX_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -c -o $@ $<
+
+$(OUT)/gt911-check.o: tools/gt911-check.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -Isrc -c -o $@ $<
 
 $(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
@@ -104,7 +114,7 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  all    build $(TARGET)"
+	@echo "  all    build $(TARGET) and $(TOOL)"
 	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
@@ -112,5 +122,5 @@ help:
 # Header dependencies from the last qcc build. Read only for qcc goals: on
 # Windows they hold drive-letter paths that other hosts' make rejects.
 ifneq ($(QCC_GOALS),)
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(OUT)/gt911-check.d
 endif
