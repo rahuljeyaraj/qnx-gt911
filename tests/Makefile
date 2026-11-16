@@ -11,18 +11,19 @@ CC	?= cc
 CFLAGS	?= -Wall -Wextra -Werror -g
 # Kept out of CFLAGS so a CFLAGS given on the command line cannot drop it.
 STD	= -std=c99 -pedantic
-CPPFLAGS += -I../src
+CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_report test_contacts
+TESTS	= test_report test_contacts test_sim
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
 SRCS_test_report = ../src/gt911_report.c
 SRCS_test_contacts = ../src/gt911_contacts.c
+SRCS_test_sim = ../sim/gt911_sim.c
 
 HARNESS	= t.c t.h
-HDRS	= $(wildcard ../src/*.h)
+HDRS	= $(wildcard ../src/*.h ../sim/*.h)
 
 .PHONY: all check clean FORCE
 .DELETE_ON_ERROR:
