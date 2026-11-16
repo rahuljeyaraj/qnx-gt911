@@ -34,7 +34,9 @@ make RPI_GPIO_INC=<rpi-gpio>/resmgr/public
 SDP's `make` on the `PATH`. `RPI_GPIO_INC` names the directory that holds
 `sys/rpi_gpio.h`. Without either, `make` stops and says what is missing.
 
-The result is `build/aarch64le/libmtouch-gt911.so`. The build fails if
+The result is `build/aarch64le/libmtouch-gt911.so`, and the check tool
+`build/aarch64le/gt911-check` for the Pi (see
+[hardware-setup.md](hardware-setup.md)). The build fails if
 the plug-in exports anything besides the two functions mtouch calls,
 `mtouch_driver_init` and `mtouch_driver_fini`. `make clean` removes
 `build/`.
