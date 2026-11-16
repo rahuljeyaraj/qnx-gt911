@@ -14,11 +14,12 @@ STD	= -std=c99 -pedantic
 CPPFLAGS += -I../src
 
 BUILD	= ../build/host
-TESTS	= test_report
+TESTS	= test_report test_contacts
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
 SRCS_test_report = ../src/gt911_report.c
+SRCS_test_contacts = ../src/gt911_contacts.c
 
 HARNESS	= t.c t.h
 HDRS	= $(wildcard ../src/*.h)

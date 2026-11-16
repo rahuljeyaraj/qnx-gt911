@@ -18,5 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GT911 protocol layer: reset with I2C address selection, chip
   identification, configuration check and optional update, coordinate
   reports and the ESD check. The plug-in does not use it yet.
+- Contact tracking: stable contact IDs, releases, and swapped or
+  inverted axes.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

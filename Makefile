@@ -24,7 +24,7 @@ NM	= ntoaarch64-nm
 #   QNX   mtouch glue; QNX OS and mtouch (input/) headers
 #   PORT  portable C99; no OS headers, also built by the host tests
 QNX_SRCS = src/gt911_mtouch.c
-PORT_SRCS = src/gt911.c src/gt911_report.c
+PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c
 
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
