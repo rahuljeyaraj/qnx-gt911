@@ -7,6 +7,8 @@
 #   make          build build/aarch64le/libmtouch-gt911.so and the Pi
 #                 check tool gt911-check (needs the SDP environment,
 #                 source <sdp>/qnxsdp-env.sh, and RPI_GPIO_INC)
+#   make SIM=1    build build/aarch64le-sim/libmtouch-gt911.so with the
+#                 simulated GT911 inside (option backend=sim)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 #   make help     list the targets
@@ -15,7 +17,22 @@
 # mtouch.conf, so the file has no version suffix. The soname has one.
 NAME	= libmtouch-gt911.so
 SONAME	= $(NAME).1
+
+# SIM=1 adds the simulated GT911 (sim/ and its adapter) to the plug-in
+# and builds into its own directory, so the two builds never mix
+# objects. The SIM build has no check tool.
+SIM	?=
+ifeq ($(SIM),)
 OUT	= build/aarch64le
+SIM_SRCS =
+SIM_CFLAGS =
+else ifeq ($(SIM),1)
+OUT	= build/aarch64le-sim
+SIM_SRCS = sim/gt911_sim.c sim/gt911_script.c
+SIM_CFLAGS = -DGT911_SIM -Isim
+else
+$(error SIM must be 1 or unset)
+endif
 TARGET	= $(OUT)/$(NAME)
 TOOL	= $(OUT)/gt911-check
 
@@ -33,14 +50,15 @@ NM	= ntoaarch64-nm
 #         (input/) headers
 #   PORT  portable C99; no OS headers, also built by the host tests
 QNX_SRCS = src/gt911_mtouch.c src/gt911_qnx.c
-PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c
+PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c \
+	$(if $(SIM_SRCS),src/gt911_simdev.c)
 
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I$(RPI_GPIO_INC)
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
 
 # Only the two entry points mtouch looks up are visible outside the
 # plug-in.
-COMMON_CFLAGS = -O2 -g -fPIC -fvisibility=hidden $(DEPFLAGS)
+COMMON_CFLAGS = -O2 -g -fPIC -fvisibility=hidden $(SIM_CFLAGS) $(DEPFLAGS)
 EXPORTS	= mtouch_driver_init mtouch_driver_fini
 # Header dependencies. qcc ignores a bare -MMD, so pass it to the
 # preprocessor directly, which also needs the object name (-MT).
@@ -51,7 +69,8 @@ LDFLAGS = -shared -Wl,-h$(SONAME)
 
 QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
 PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
-OBJS	= $(QNX_OBJS) $(PORT_OBJS)
+SIM_OBJS = $(SIM_SRCS:sim/%.c=$(OUT)/%.o)
+OBJS	= $(QNX_OBJS) $(PORT_OBJS) $(SIM_OBJS)
 # The tool links the platform layer and the protocol layer of the
 # plug-in build, but not the mtouch glue.
 TOOL_OBJS = $(OUT)/gt911-check.o $(OUT)/gt911_qnx.o $(PORT_OBJS)
@@ -76,7 +95,7 @@ $(error $(RPI_GPIO_INC)/sys/rpi_gpio.h not found. RPI_GPIO_INC must name <checko
 endif
 endif
 
-all: $(TARGET) $(TOOL)
+all: $(TARGET) $(if $(SIM_SRCS),,$(TOOL))
 
 # The symbol check fails the build if an entry point is not exported or
 # if any other symbol of the driver is.
@@ -103,6 +122,9 @@ $(OUT)/gt911-check.o: tools/gt911-check.c | $(OUT)
 $(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
 
+$(SIM_OBJS): $(OUT)/%.o: sim/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
+
 $(OUT):
 	mkdir -p $@
 
@@ -116,6 +138,8 @@ help:
 	@echo "Targets:"
 	@echo "  all    build $(TARGET) and $(TOOL)"
 	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
+	@echo "         with SIM=1: the plug-in with the simulated GT911,"
+	@echo "         in build/aarch64le-sim"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
 

@@ -41,6 +41,17 @@ the plug-in exports anything besides the two functions mtouch calls,
 `mtouch_driver_init` and `mtouch_driver_fini`. `make clean` removes
 `build/`.
 
+## Build with the simulated GT911
+
+```sh
+make SIM=1 RPI_GPIO_INC=<rpi-gpio>/resmgr/public
+```
+
+builds `build/aarch64le-sim/libmtouch-gt911.so`, the plug-in with a
+simulated GT911 inside, for trying the driver with mtouch and Screen
+without a touch panel (option `backend=sim`). The two builds use
+separate directories; the check tool is built only without `SIM`.
+
 ## Run the host tests
 
 The GT911 protocol code is plain C99 and is tested on the build machine,

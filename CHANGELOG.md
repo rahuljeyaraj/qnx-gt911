@@ -28,5 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plug-in starts the GT911, reads a touch report on each INT edge
   and passes the touches to mtouch, so Screen applications get touch
   events. Faults are logged at a limited rate and counted.
+- A build with the simulated GT911 inside the plug-in (`make SIM=1`,
+  option `backend=sim`): scenario files and a control file give mtouch
+  and Screen touches and faults without a touch panel.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

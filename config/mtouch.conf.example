@@ -30,6 +30,12 @@
 #   priority=21     priority of the driver's thread, 1-255
 #   verbose=0       1: log the settings at start-up and the counters
 #                   when they change
+#   backend=i2c     sim: use the simulated controller instead (only in a
+#                   build with SIM=1); i2c, addr, int_gpio and rst_gpio
+#                   are then not used
+#   sim_script      with backend=sim: scenario file to play
+#   sim_ctl         with backend=sim: control file, run and deleted
+#                   when it appears
 #
 # "display = 1" attaches the touch screen to Screen's display 1.
 

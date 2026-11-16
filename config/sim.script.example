@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Scenario for the simulated GT911: a plug-in built with "make SIM=1" and
+# started with the options backend=sim,sim_script=<this file>.
+#
+# One command per line: <delay_ms> <command> [arguments], where delay_ms
+# is the time since the line before. The commands are listed in
+# docs/usage.md. The simulated chip is 800x480, so x is 0-799 and y is
+# 0-479. The numbers after down, move and up are the chip's track IDs;
+# mtouch sees contact IDs 0-4 instead.
+
+# A tap in the middle.
+500 down 0 400 240
+100 up 0
+
+# A drag from left to right.
+500 down 1 100 240
+50 move 1 200 240
+50 move 1 300 240
+50 move 1 400 240
+50 move 1 500 240
+50 move 1 600 240
+50 up 1
+
+# Two fingers spreading apart. The left one lifts first; the right one
+# moves on alone, then lifts.
+500 down 2 350 240
+0 down 3 450 240
+50 move 2 300 240
+0 move 3 500 240
+50 move 2 250 240
+0 move 3 550 240
+50 move 2 200 240
+0 move 3 600 240
+50 up 2
+50 move 3 650 240
+50 up 3
+
+# Start again after a pause.
+1000 loop

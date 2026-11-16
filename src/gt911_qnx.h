@@ -36,10 +36,11 @@ struct gt911_qnx;
 
 /* What gt911_qnx_wait() returns in *ev. */
 enum gt911_qnx_event {
-	GT911_QNX_EV_INT,  /* the armed edge on INT */
-	GT911_QNX_EV_TICK, /* the periodic tick timer */
-	GT911_QNX_EV_POLL, /* the poll timer */
-	GT911_QNX_EV_STOP, /* gt911_qnx_send(GT911_QNX_EV_STOP) */
+	GT911_QNX_EV_INT,     /* the armed edge on INT */
+	GT911_QNX_EV_TICK,    /* the periodic tick timer */
+	GT911_QNX_EV_POLL,    /* the poll timer */
+	GT911_QNX_EV_STOP,    /* gt911_qnx_send(GT911_QNX_EV_STOP) */
+	GT911_QNX_EV_SIMTICK, /* the simulator's scan timer (SIM builds) */
 };
 
 /* Which INT edge raises GT911_QNX_EV_INT. */
@@ -139,6 +140,13 @@ int gt911_qnx_int_level(struct gt911_qnx *q, bool *high);
  * milliseconds. Called once, at init.
  */
 int gt911_qnx_tick_start(struct gt911_qnx *q, uint32_t period_ms);
+
+/*
+ * Starts a timer that sends GT911_QNX_EV_SIMTICK every period_ms
+ * milliseconds: the scan period of the simulated GT911 in a SIM build.
+ * Called once, at init.
+ */
+int gt911_qnx_simtick_start(struct gt911_qnx *q, uint32_t period_ms);
 
 /*
  * Starts or stops the timer that sends GT911_QNX_EV_POLL every period_ms

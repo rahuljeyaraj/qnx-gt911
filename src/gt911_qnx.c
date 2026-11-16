@@ -50,6 +50,7 @@ enum {
 	GT911_QNX_PULSE_TICK,
 	GT911_QNX_PULSE_POLL,
 	GT911_QNX_PULSE_STOP,
+	GT911_QNX_PULSE_SIMTICK,
 };
 
 struct gt911_qnx_timer {
@@ -79,6 +80,7 @@ struct gt911_qnx {
 
 	struct gt911_qnx_timer tick;
 	struct gt911_qnx_timer poll;
+	struct gt911_qnx_timer simtick;
 };
 
 static int gt911_qnx_xfer(void *arg, uint8_t addr, const uint8_t *w,
@@ -212,6 +214,7 @@ gt911_qnx_destroy(struct gt911_qnx *q)
 		return;
 	gt911_qnx_timer_delete(&q->tick);
 	gt911_qnx_timer_delete(&q->poll);
+	gt911_qnx_timer_delete(&q->simtick);
 	if (q->gpio_fd != -1)
 		gt911_qnx_gpio_close(q);
 	if (q->i2c_fd != -1)
@@ -536,6 +539,15 @@ gt911_qnx_tick_start(struct gt911_qnx *q, uint32_t period_ms)
 }
 
 int
+gt911_qnx_simtick_start(struct gt911_qnx *q, uint32_t period_ms)
+{
+	if (q->simtick.created)
+		return (EINVAL);
+	return (gt911_qnx_timer_start(q, &q->simtick, GT911_QNX_PULSE_SIMTICK,
+	    period_ms));
+}
+
+int
 gt911_qnx_poll_start(struct gt911_qnx *q, uint32_t period_ms)
 {
 	return (gt911_qnx_timer_start(q, &q->poll, GT911_QNX_PULSE_POLL,
@@ -590,6 +602,9 @@ gt911_qnx_wait(struct gt911_qnx *q, uint32_t timeout_ms,
 		case GT911_QNX_PULSE_STOP:
 			*ev = GT911_QNX_EV_STOP;
 			return (0);
+		case GT911_QNX_PULSE_SIMTICK:
+			*ev = GT911_QNX_EV_SIMTICK;
+			return (0);
 		default:
 			/* Not ours: the kernel's own pulses have codes < 0. */
 			continue;
@@ -614,6 +629,9 @@ gt911_qnx_send(struct gt911_qnx *q, enum gt911_qnx_event ev)
 		break;
 	case GT911_QNX_EV_STOP:
 		code = GT911_QNX_PULSE_STOP;
+		break;
+	case GT911_QNX_EV_SIMTICK:
+		code = GT911_QNX_PULSE_SIMTICK;
 		break;
 	default:
 		return (EINVAL);

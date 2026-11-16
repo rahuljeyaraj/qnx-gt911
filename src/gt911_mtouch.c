@@ -16,9 +16,13 @@
  * passes every slot to mtouch in one packet. mtouch calls the callbacks
  * below from inside mtouch_driver_process_packet(), on the event thread,
  * so they read the packet without a lock.
+ *
+ * In a build with SIM=1, the option backend=sim puts the simulated GT911
+ * (gt911_simdev.c) in place of the I2C and GPIO drivers.
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <input/mtouch_driver.h>
 #include <input/mtouch_log.h>
 #include <input/parseopts.h>
@@ -32,12 +36,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "gt911.h"
 #include "gt911_contacts.h"
 #include "gt911_qnx.h"
 #include "gt911_reg.h"
 #include "version.h"
+#ifdef GT911_SIM
+#include "gt911_simdev.h"
+#endif
 
 /* Name in the log lines; mtouch prints it as "gt911[INFO]: ...". */
 #define GT911_DEVNAME "gt911"
@@ -64,6 +72,18 @@
 /* Lines logged per kind of fault and second; the rest are counted. */
 #define GT911_LOG_BURST 5
 
+#ifdef GT911_SIM
+/* Scan period of the simulated chip. */
+#define GT911_SIMTICK_MS 10
+/* Largest sim_script or sim_ctl file. */
+#define GT911_SIM_FILE_MAX 8192
+#endif
+
+enum gt911_backend {
+	GT911_BACKEND_I2C,
+	GT911_BACKEND_SIM,
+};
+
 /* The driver options; config/mtouch.conf.example describes each one. */
 struct gt911_opts {
 	char i2c[PATH_MAX];
@@ -82,6 +102,9 @@ struct gt911_opts {
 	int int_mode;	    /* -1: keep the chip's */
 	unsigned int priority;
 	unsigned int verbose;
+	enum gt911_backend backend;
+	char sim_script[PATH_MAX];
+	char sim_ctl[PATH_MAX];
 };
 
 /* Kinds of log line that are rate-limited. */
@@ -90,6 +113,7 @@ enum gt911_log_kind {
 	GT911_LOG_BAD_FRAME, /* report with a bad point count */
 	GT911_LOG_ESD,	     /* ESD check failed or saw a re-init */
 	GT911_LOG_SLOT_FULL, /* more fingers than slots */
+	GT911_LOG_SIM,	     /* sim_ctl problems */
 	GT911_LOG_KINDS,
 };
 
@@ -119,6 +143,10 @@ struct gt911_dev {
 	struct gt911_qnx *q;
 	const struct gt911_bus_ops *ops;
 	void *ops_arg;
+#ifdef GT911_SIM
+	struct gt911_simdev *sd; /* backend=sim */
+	char simbuf[GT911_SIM_FILE_MAX];
+#endif
 
 	struct gt911 chip;
 	struct gt911_info info;
@@ -165,6 +193,7 @@ static const char *const log_kind_name[GT911_LOG_KINDS] = {
 	[GT911_LOG_BAD_FRAME] = "bad report",
 	[GT911_LOG_ESD] = "ESD check",
 	[GT911_LOG_SLOT_FULL] = "too many fingers",
+	[GT911_LOG_SIM] = "sim_ctl",
 };
 
 /*
@@ -207,6 +236,7 @@ set_defaults(struct gt911_opts *o)
 	o->rst_gpio = 27;
 	o->int_mode = GT911_INT_MODE_KEEP;
 	o->priority = 21;
+	o->backend = GT911_BACKEND_I2C;
 }
 
 /*
@@ -255,6 +285,28 @@ parse_path(const char *option, const char *value, char *out, size_t size)
 	}
 	strcpy(out, value);
 	return (0);
+}
+
+static int
+parse_backend(struct gt911_opts *o, const char *value)
+{
+	if (strcmp(value, "i2c") == 0) {
+		o->backend = GT911_BACKEND_I2C;
+		return (0);
+	}
+	if (strcmp(value, "sim") == 0) {
+#ifdef GT911_SIM
+		o->backend = GT911_BACKEND_SIM;
+		return (0);
+#else
+		mtouch_error(GT911_DEVNAME,
+		    "backend=sim: this driver was built without the "
+		    "simulator (make SIM=1)");
+		return (EINVAL);
+#endif
+	}
+	mtouch_error(GT911_DEVNAME, "backend=%s: must be i2c or sim", value);
+	return (EINVAL);
 }
 
 static int
@@ -315,6 +367,14 @@ parse_option(struct gt911_opts *o, const char *option, const char *value)
 		    GT911_PRIO_MAX, &o->priority));
 	if (strcmp(option, "verbose") == 0)
 		return (parse_flag(option, value, &o->verbose));
+	if (strcmp(option, "backend") == 0)
+		return (parse_backend(o, value));
+	if (strcmp(option, "sim_script") == 0)
+		return (parse_path(option, value, o->sim_script,
+		    sizeof(o->sim_script)));
+	if (strcmp(option, "sim_ctl") == 0)
+		return (
+		    parse_path(option, value, o->sim_ctl, sizeof(o->sim_ctl)));
 
 	mtouch_error(GT911_DEVNAME, "unknown option '%s'", option);
 	return (EINVAL);
@@ -346,6 +406,12 @@ check_opts(const struct gt911_opts *o)
 		    o->int_gpio);
 		return (EINVAL);
 	}
+	if (o->backend != GT911_BACKEND_SIM &&
+	    (o->sim_script[0] != '\0' || o->sim_ctl[0] != '\0')) {
+		mtouch_error(GT911_DEVNAME,
+		    "sim_script and sim_ctl need backend=sim");
+		return (EINVAL);
+	}
 	return (0);
 }
 
@@ -360,6 +426,11 @@ log_opts(const struct gt911_opts *o)
 	    o->swap_xy, o->invert_x, o->invert_y, o->max_touch, o->priority);
 	mtouch_info(GT911_DEVNAME, "cfg_write=%u x_max=%u y_max=%u int_mode=%d",
 	    o->cfg_write, o->x_max, o->y_max, o->int_mode);
+	if (o->backend == GT911_BACKEND_SIM)
+		mtouch_info(GT911_DEVNAME,
+		    "backend=sim sim_script=%s sim_ctl=%s",
+		    o->sim_script[0] != '\0' ? o->sim_script : "-",
+		    o->sim_ctl[0] != '\0' ? o->sim_ctl : "-");
 }
 
 static void
@@ -486,17 +557,26 @@ release_all(struct gt911_dev *dev)
 static int
 int_arm(struct gt911_dev *dev, enum gt911_qnx_edge edge)
 {
+#ifdef GT911_SIM
+	if (dev->sd != NULL) {
+		gt911_simdev_arm(dev->sd, edge != GT911_QNX_EDGE_NONE);
+		return (0);
+	}
+#endif
 	return (gt911_qnx_int_arm(dev->q, edge));
 }
 
 /*
  * Writes the I2C driver's status after the last failed transfer into buf
- * as " (I2C status 0x..)", for a log line.
+ * as " (I2C status 0x..)", for a log line; empty for the simulator.
  */
 static const char *
 i2c_status(const struct gt911_dev *dev, char *buf, size_t size)
 {
-	snprintf(buf, size, " (I2C status 0x%x)", gt911_qnx_i2c_status(dev->q));
+	buf[0] = '\0';
+	if (dev->opts.backend == GT911_BACKEND_I2C)
+		snprintf(buf, size, " (I2C status 0x%x)",
+		    gt911_qnx_i2c_status(dev->q));
 	return (buf);
 }
 
@@ -541,6 +621,92 @@ on_int(struct gt911_dev *dev)
 	send_packet(dev);
 }
 
+#ifdef GT911_SIM
+/*
+ * Reads a whole file into dev->simbuf. Returns 0, an errno value from
+ * open() or read(), or EFBIG if it is larger than the buffer.
+ */
+static int
+read_sim_file(struct gt911_dev *dev, const char *path, size_t *len)
+{
+	ssize_t r;
+	size_t n;
+	int error, fd;
+
+	if ((fd = open(path, O_RDONLY)) == -1)
+		return (errno);
+	n = 0;
+	error = 0;
+	for (;;) {
+		r = read(fd, dev->simbuf + n, sizeof(dev->simbuf) - n);
+		if (r == -1 && errno == EINTR)
+			continue;
+		if (r == -1) {
+			error = errno;
+			break;
+		}
+		if (r == 0)
+			break;
+		n += (size_t)r;
+		if (n == sizeof(dev->simbuf)) {
+			error = EFBIG;
+			break;
+		}
+	}
+	close(fd);
+	*len = n;
+	return (error);
+}
+
+static void
+log_sim_parse(const char *option, const char *path, int error, size_t line)
+{
+	if (error == E2BIG)
+		mtouch_error(GT911_DEVNAME, "%s %s: more than %u lines", option,
+		    path, SIM_SCRIPT_LINES);
+	else
+		mtouch_error(GT911_DEVNAME, "%s %s: line %zu is not a command",
+		    option, path, line);
+}
+
+/*
+ * The sim_ctl file, if it exists: its lines run now, next to the
+ * scenario, and the file is deleted so that each one runs once. Event
+ * thread, on a tick.
+ */
+static void
+run_sim_ctl(struct gt911_dev *dev)
+{
+	const char *path = dev->opts.sim_ctl;
+	size_t len, line;
+	int error;
+
+	error = read_sim_file(dev, path, &len);
+	if (error == ENOENT)
+		return;
+	if (unlink(path) == -1) {
+		mtouch_error(GT911_DEVNAME,
+		    "sim_ctl %s: cannot delete it (%s); no longer read", path,
+		    strerror(errno));
+		dev->opts.sim_ctl[0] = '\0';
+	}
+	if (error != 0) {
+		if (log_ok(dev, GT911_LOG_SIM))
+			mtouch_error(GT911_DEVNAME, "sim_ctl %s: %s", path,
+			    strerror(error));
+		return;
+	}
+	error = gt911_simdev_ctl(dev->sd, dev->simbuf, len, &line);
+	if (error != 0) {
+		if (log_ok(dev, GT911_LOG_SIM))
+			log_sim_parse("sim_ctl", path, error, line);
+		return;
+	}
+	mtouch_info(GT911_DEVNAME, "sim_ctl: %zu command%s", dev->sd->ctl.n,
+	    dev->sd->ctl.n == 1 ? "" : "s");
+}
+#endif /* GT911_SIM */
+
 /*
  * The tick: the ESD check (PG 3.1). The chip clears ESD_Check when it
  * initialises, so 0 there means it has re-initialised itself since the
@@ -566,6 +732,10 @@ on_tick(struct gt911_dev *dev)
 			mtouch_warn(GT911_DEVNAME,
 			    "arming the ESD check failed: %s", strerror(error));
 	}
+#ifdef GT911_SIM
+	if (dev->sd != NULL && dev->opts.sim_ctl[0] != '\0')
+		run_sim_ctl(dev);
+#endif
 	if (atomic_load(&dev->cb_outside) != 0 && !dev->cb_outside_logged) {
 		mtouch_error(GT911_DEVNAME,
 		    "mtouch called a callback outside process_packet");
@@ -610,6 +780,12 @@ event_thread(void *arg)
 		case GT911_QNX_EV_TICK:
 			on_tick(dev);
 			break;
+		case GT911_QNX_EV_SIMTICK:
+#ifdef GT911_SIM
+			if (dev->sd != NULL)
+				gt911_simdev_scan(dev->sd);
+#endif
+			break;
 		case GT911_QNX_EV_STOP:
 			running = false;
 			break;
@@ -618,6 +794,84 @@ event_thread(void *arg)
 	release_all(dev);
 	return (NULL);
 }
+
+#ifdef GT911_SIM
+static uint64_t
+sim_now_us(void *arg)
+{
+	struct timespec ts;
+
+	(void)arg;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u);
+}
+
+static void
+sim_sleep_us(void *arg, uint32_t us)
+{
+	struct timespec ts;
+
+	(void)arg;
+	ts.tv_sec = us / 1000000u;
+	ts.tv_nsec = (long)(us % 1000000u) * 1000;
+	while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+		;
+}
+
+/* A simulated INT pulse takes the path of an INT edge from rpi_gpio. */
+static void
+sim_int_event(void *arg)
+{
+	struct gt911_dev *dev = arg;
+
+	(void)gt911_qnx_send(dev->q, GT911_QNX_EV_INT);
+}
+
+static int
+open_sim(struct gt911_dev *dev)
+{
+	struct gt911_simdev_hooks h = {
+		.now_us = sim_now_us,
+		.sleep_us = sim_sleep_us,
+		.int_event = sim_int_event,
+		.arg = dev,
+	};
+
+	dev->sd = malloc(sizeof(*dev->sd));
+	if (dev->sd == NULL) {
+		mtouch_error(GT911_DEVNAME, "out of memory");
+		return (ENOMEM);
+	}
+	gt911_simdev_init(dev->sd, &h);
+	dev->ops = &gt911_simdev_bus_ops;
+	dev->ops_arg = dev->sd;
+	return (0);
+}
+
+/* Starts the sim_script scenario, timed from now. */
+static int
+start_sim_script(struct gt911_dev *dev)
+{
+	const char *path = dev->opts.sim_script;
+	size_t len, line;
+	int error;
+
+	if (path[0] == '\0')
+		return (0);
+	error = read_sim_file(dev, path, &len);
+	if (error != 0) {
+		mtouch_error(GT911_DEVNAME, "sim_script %s: %s", path,
+		    strerror(error));
+		return (error);
+	}
+	error = gt911_simdev_script(dev->sd, dev->simbuf, len, &line);
+	if (error != 0) {
+		log_sim_parse("sim_script", path, error, line);
+		return (error);
+	}
+	return (0);
+}
+#endif /* GT911_SIM */
 
 static int
 open_i2c(struct gt911_dev *dev)
@@ -654,6 +908,10 @@ close_backend(struct gt911_dev *dev)
 {
 	gt911_qnx_destroy(dev->q);
 	dev->q = NULL;
+#ifdef GT911_SIM
+	free(dev->sd);
+	dev->sd = NULL;
+#endif
 }
 
 /*
@@ -823,11 +1081,19 @@ log_started(const struct gt911_dev *dev)
 	const char *edge;
 
 	edge = dev->edge == GT911_QNX_EDGE_RISING ? "rising" : "falling";
-	mtouch_info(GT911_DEVNAME,
-	    "GT911 fw %04x at 0x%02x on %s, %ux%u, %u points, INT %s on "
-	    "GPIO%u, driver %s",
-	    i->fw_version, i->addr, dev->opts.i2c, dev->width, dev->height,
-	    dev->contacts.nslots, edge, dev->opts.int_gpio, GT911_VERSION);
+	if (dev->opts.backend == GT911_BACKEND_SIM)
+		mtouch_info(GT911_DEVNAME,
+		    "GT911 fw %04x at 0x%02x on the simulator, %ux%u, %u "
+		    "points, INT %s, driver %s",
+		    i->fw_version, i->addr, dev->width, dev->height,
+		    dev->contacts.nslots, edge, GT911_VERSION);
+	else
+		mtouch_info(GT911_DEVNAME,
+		    "GT911 fw %04x at 0x%02x on %s, %ux%u, %u points, INT %s "
+		    "on GPIO%u, driver %s",
+		    i->fw_version, i->addr, dev->opts.i2c, dev->width,
+		    dev->height, dev->contacts.nslots, edge, dev->opts.int_gpio,
+		    GT911_VERSION);
 }
 
 /*
@@ -870,9 +1136,18 @@ mtouch_driver_init(const char *options)
 		    strerror(error));
 		goto out_free;
 	}
-	error = open_i2c(dev);
+#ifdef GT911_SIM
+	if (dev->opts.backend == GT911_BACKEND_SIM)
+		error = open_sim(dev);
+	else
+#endif
+		error = open_i2c(dev);
 	if (error != 0 || start_chip(dev) != 0 || setup_contacts(dev) != 0)
 		goto out_close;
+#ifdef GT911_SIM
+	if (dev->sd != NULL && start_sim_script(dev) != 0)
+		goto out_close;
+#endif
 
 	memset(&params, 0, sizeof(params));
 	params.capabilities = MTOUCH_CAPABILITIES_CONTACT_ID |
@@ -902,6 +1177,14 @@ mtouch_driver_init(const char *options)
 		    strerror(error));
 		goto out_detach;
 	}
+#ifdef GT911_SIM
+	if (dev->sd != NULL &&
+	    (error = gt911_qnx_simtick_start(dev->q, GT911_SIMTICK_MS)) != 0) {
+		mtouch_error(GT911_DEVNAME, "cannot start the scan timer: %s",
+		    strerror(error));
+		goto out_detach;
+	}
+#endif
 	if (start_thread(dev) != 0)
 		goto out_detach;
 

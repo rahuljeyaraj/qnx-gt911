@@ -14,7 +14,8 @@ STD	= -std=c99 -pedantic
 CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_report test_contacts test_sim test_script test_proto
+TESTS	= test_report test_contacts test_sim test_script test_proto \
+	  test_simdev
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
@@ -23,6 +24,8 @@ SRCS_test_contacts = ../src/gt911_contacts.c
 SRCS_test_sim = ../sim/gt911_sim.c
 SRCS_test_script = ../sim/gt911_script.c ../sim/gt911_sim.c
 SRCS_test_proto = ../src/gt911.c ../src/gt911_report.c ../sim/gt911_sim.c
+SRCS_test_simdev = ../src/gt911_simdev.c ../src/gt911.c ../src/gt911_report.c \
+    ../src/gt911_contacts.c ../sim/gt911_script.c ../sim/gt911_sim.c
 
 HARNESS	= t.c t.h
 HDRS	= $(wildcard ../src/*.h ../sim/*.h)
