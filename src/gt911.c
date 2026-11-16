@@ -1,523 +1,358 @@
 /*
- * Copyright (c) 2020, 2025 NXP
- * Copyright (c) 2020 Mark Olsson <mark@markolsson.se>
- * Copyright (c) 2020 Teslabs Engineering S.L.
- *
+ * SPDX-FileCopyrightText: 2020, 2025 NXP
+ * SPDX-FileCopyrightText: 2020 Mark Olsson <mark@markolsson.se>
+ * SPDX-FileCopyrightText: 2020 Teslabs Engineering S.L.
+ * SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Ported from Zephyr drivers/input/input_gt911.c (commit c4647e2491ff).
+ * Changed for QNX mtouch; see git history for details.
  */
-
-#define DT_DRV_COMPAT goodix_gt911
-
-#include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/i2c.h>
-#include <zephyr/input/input.h>
-#include <zephyr/input/input_touch.h>
-#include <zephyr/sys/atomic.h>
-#include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/minmax.h>
-#include <zephyr/pm/pm.h>
-
-#include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(gt911, CONFIG_INPUT_LOG_LEVEL);
-
-/* GT911 used registers */
-#define GT911_DEVICE_ID  0x8140U
-#define GT911_REG_STATUS 0x814EU
-
-/* REG_TD_STATUS: Touch points. */
-#define GT911_TOUCH_POINTS_MSK 0x0FU
-
-/* REG_TD_STATUS: Pressed. */
-#define GT911_TOUCH_STATUS_MSK (1 << 7U)
-
-/* The GT911's config */
-#define GT911_REG_CONFIG                  0x8047U
-#define GT911_REG_CONFIG_VERSION          GT911_REG_CONFIG
-#define GT911_REG_CONFIG_TOUCH_NUM_OFFSET 0x5
-#define GT911_REG_CONFIG_SIZE             186U
-#define GT911_PRODUCT_ID                  0x00313139U
-#define GT9271_PRODUCT_ID                 0x31373239U
-#define GT912_PRODUCT_ID                  0x00323139U
-#define GT927_PRODUCT_ID                  0x00373239U
-#define GT928_PRODUCT_ID                  0x00383239U
-#define GT967_PRODUCT_ID                  0x00373639U
-
-/* Points registers */
-#define GT911_REG_POINT_0       0x814F
-#define GT911_POINT_OFFSET      0x8
-#define GT911_REG_POINT_ADDR(n) (GT911_REG_POINT_0 + GT911_POINT_OFFSET * n)
-
-/** GT911 configuration (DT). */
-struct gt911_config {
-	struct input_touchscreen_common_config common;
-	/** I2C bus. */
-	struct i2c_dt_spec bus;
-	struct gpio_dt_spec rst_gpio;
-	/** Interrupt GPIO information. Optional, port is NULL when absent. */
-	struct gpio_dt_spec int_gpio;
-	/* Alternate fallback I2C address */
-	uint8_t alt_addr;
-};
-
-/** gt911 point reg */
-struct gt911_point_reg {
-	uint8_t id;        /*!< Track ID. */
-	uint8_t low_x;     /*!< Low byte of x coordinate. */
-	uint8_t high_x;    /*!< High byte of x coordinate. */
-	uint8_t low_y;     /*!< Low byte of y coordinate. */
-	uint8_t high_y;    /*!< High byte of x coordinate. */
-	uint8_t low_size;  /*!< Low byte of point size. */
-	uint8_t high_size; /*!< High byte of point size. */
-	uint8_t reserved;  /*!< Reserved. */
-};
-
-/** GT911 data. */
-struct gt911_data {
-	/** Device pointer. */
-	const struct device *dev;
-	/** Work queue (for deferred read). */
-	struct k_work work;
-	/** Actual device I2C address */
-	uint8_t actual_address;
-	/** Number of touch points reported by the previous scan. */
-	uint8_t prev_points;
-	/** Touch points reported by the previous scan. */
-	struct gt911_point_reg prev_point_reg[CONFIG_INPUT_GT911_MAX_TOUCH_POINTS];
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-	/** Interrupt GPIO callback. */
-	struct gpio_callback int_gpio_cb;
-#else
-	/** Timer (polling mode). */
-	struct k_timer timer;
-#endif
-#ifdef CONFIG_PM
-	struct pm_notifier pm_notifier_handle;
-	atomic_t restore_gpio;
-#endif
-};
-
-INPUT_TOUCH_STRUCT_CHECK(struct gt911_config);
 
 /*
- * Device-specific wrappers around i2c_write_dt and i2c_write_read_dt.
- * These wrappers handle the case where the GT911 did not accept the requested
- * I2C address, and the alternate I2C address is used.
+ * GT911 protocol layer. References are to the GT911 Programming Guide
+ * (PG). The chip is reached only through struct gt911_bus_ops; every
+ * function runs on the caller's thread (the plug-in's event thread, or
+ * mtouch's thread during init) and returns 0 or a positive errno value.
  */
-static int gt911_i2c_write(const struct device *dev, const uint8_t *buf, uint32_t num_bytes)
+
+#include <errno.h>
+#include <string.h>
+
+#include "gt911.h"
+
+/*
+ * Waits of the reset and address-select sequence (PG 4.1 to 4.3), each a
+ * minimum from the guide with margin.
+ */
+#define RST_LOW_US  1000  /* RESET low and INT at the address level */
+#define INT_HOLD_US 10000 /* INT kept at the address level after release */
+#define INT_LOW_US  50000 /* INT low before it becomes an input */
+#define CFG_WAIT_US 50000 /* INT an input before the first access */
+
+static uint16_t
+get_le16(const uint8_t *p)
 {
-	const struct gt911_config *config = dev->config;
-	struct gt911_data *data = dev->data;
-
-	return i2c_write(config->bus.bus, buf, num_bytes, data->actual_address);
+	return ((uint16_t)(p[0] | p[1] << 8));
 }
 
-static int gt911_i2c_write_read(const struct device *dev, const void *write_buf, size_t num_write,
-				void *read_buf, size_t num_read)
+static void
+put_le16(uint8_t *p, uint16_t v)
 {
-	const struct gt911_config *config = dev->config;
-	struct gt911_data *data = dev->data;
-
-	return i2c_write_read(config->bus.bus, data->actual_address, write_buf, num_write, read_buf,
-			      num_read);
+	p[0] = v & 0xff;
+	p[1] = v >> 8;
 }
 
-static int gt911_process(const struct device *dev)
+static void
+put_reg(uint8_t *p, uint16_t reg)
 {
-	struct gt911_data *data = dev->data;
-	int r;
-	uint16_t reg_addr;
-	uint8_t status;
-	uint8_t i;
-	uint8_t j;
-	uint16_t row;
-	uint16_t col;
-	uint8_t points;
-	struct gt911_point_reg point_reg[CONFIG_INPUT_GT911_MAX_TOUCH_POINTS];
-
-	/* obtain number of touch points */
-	reg_addr = sys_cpu_to_be16(GT911_REG_STATUS);
-	r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), &status, sizeof(status));
-	if (r < 0) {
-		return r;
-	}
-
-	if (!(status & GT911_TOUCH_STATUS_MSK)) {
-		/* Status bit not set, ignore this event */
-		return 0;
-	}
-
-	/*
-	 * Note- since we program the max number of touch inputs during init,
-	 * the controller won't report more than the maximum number of touch
-	 * points we are configured to support. Clamp anyway so that corrupted
-	 * data on the bus cannot overflow the point array.
-	 */
-	points = min(status & GT911_TOUCH_POINTS_MSK, CONFIG_INPUT_GT911_MAX_TOUCH_POINTS);
-
-	/* need to clear the status */
-	static const uint8_t clear_buffer[3] = {(uint8_t)(GT911_REG_STATUS >> 8),
-						(uint8_t)GT911_REG_STATUS, 0};
-
-	r = gt911_i2c_write(dev, clear_buffer, sizeof(clear_buffer));
-	if (r < 0) {
-		return r;
-	}
-
-	/* current points array */
-	for (i = 0; i < points; i++) {
-		reg_addr = sys_cpu_to_be16(GT911_REG_POINT_ADDR(i));
-		r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), &point_reg[i],
-					 sizeof(point_reg[i]));
-
-		if (r < 0) {
-			return r;
-		}
-	}
-
-	/* touch events */
-	for (i = 0; i < points; i++) {
-		if (CONFIG_INPUT_GT911_MAX_TOUCH_POINTS > 1) {
-			input_report_abs(dev, INPUT_ABS_MT_SLOT, point_reg[i].id, true, K_FOREVER);
-		}
-
-		row = ((point_reg[i].high_y) << 8U) | point_reg[i].low_y;
-		col = ((point_reg[i].high_x) << 8U) | point_reg[i].low_x;
-
-		input_touchscreen_report_pos(dev, col, row, K_FOREVER);
-		input_report_key(dev, INPUT_BTN_TOUCH, 1, true, K_FOREVER);
-	}
-
-	/* release events */
-	for (i = 0; i < data->prev_points; i++) {
-		/* We look for the prev_point in the current points list */
-		for (j = 0; j < points; j++) {
-			if (data->prev_point_reg[i].id == point_reg[j].id) {
-				break;
-			}
-		}
-
-		if (j == points) {
-			if (CONFIG_INPUT_GT911_MAX_TOUCH_POINTS > 1) {
-				input_report_abs(dev, INPUT_ABS_MT_SLOT,
-						 data->prev_point_reg[i].id, true, K_FOREVER);
-			}
-			row = ((data->prev_point_reg[i].high_y) << 8U) |
-			      data->prev_point_reg[i].low_y;
-			col = ((data->prev_point_reg[i].high_x) << 8U) |
-			      data->prev_point_reg[i].low_x;
-			input_touchscreen_report_pos(dev, col, row, K_FOREVER);
-			input_report_key(dev, INPUT_BTN_TOUCH, 0, true, K_FOREVER);
-		}
-	}
-
-	memcpy(data->prev_point_reg, point_reg, sizeof(point_reg));
-	data->prev_points = points;
-
-	return 0;
+	p[0] = reg >> 8;
+	p[1] = reg & 0xff;
 }
 
-#if CONFIG_PM
-static int gt911_restore_gpio(const struct device *dev)
+static int
+xfer(struct gt911 *dev, const uint8_t *w, size_t wlen, uint8_t *r, size_t rlen)
 {
-	const struct gt911_config *config = dev->config;
-	int r;
+	int error;
 
-	if (config->int_gpio.port == NULL) {
-		return 0;
-	}
-
-	/* The interrupt pin may lose its configuration in standby. */
-	r = gpio_pin_configure_dt(&config->int_gpio, GPIO_INPUT);
-	if (r < 0) {
-		LOG_ERR("Could not configure interrupt GPIO pin");
-		return r;
-	}
-
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-	r = gpio_pin_interrupt_configure_dt(&config->int_gpio, GPIO_INT_EDGE_TO_ACTIVE);
-	if (r < 0) {
-		LOG_ERR("Could not configure interrupt GPIO interrupt.");
-		return r;
-	}
-#endif
-
-	return 0;
+	error = dev->ops->xfer(dev->arg, dev->addr, w, wlen, r, rlen);
+	if (error != 0)
+		dev->cnt.xfer_errors++;
+	return (error);
 }
-#endif
 
-static void gt911_work_handler(struct k_work *work)
+/* Reads len registers from reg on (PG 2.2). */
+static int
+read_regs(struct gt911 *dev, uint16_t reg, uint8_t *buf, size_t len)
 {
-	struct gt911_data *data = CONTAINER_OF(work, struct gt911_data, work);
+	uint8_t w[2];
 
-#ifdef CONFIG_PM
-	if (atomic_cas(&data->restore_gpio, 1, 0)) {
-		if (gt911_restore_gpio(data->dev) != 0) {
-			atomic_set(&data->restore_gpio, 1);
-			return;
-		}
-	}
-#endif
-
-	gt911_process(data->dev);
+	put_reg(w, reg);
+	return (xfer(dev, w, sizeof(w), buf, len));
 }
 
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-static void gt911_isr_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
+static int
+write_reg(struct gt911 *dev, uint16_t reg, uint8_t v)
 {
-	struct gt911_data *data = CONTAINER_OF(cb, struct gt911_data, int_gpio_cb);
+	uint8_t w[3];
 
-	input_work_submit(&data->work);
+	put_reg(w, reg);
+	w[2] = v;
+	return (xfer(dev, w, sizeof(w), NULL, 0));
 }
-#else
-static void gt911_timer_handler(struct k_timer *timer)
+
+/* Configuration fields, as offsets into a block read from GT911_CFG_FIRST. */
+#define CFG_OFF(reg) ((reg) - GT911_CFG_FIRST)
+
+/*
+ * Sets up dev to talk to one chip through ops. Does no I/O. Returns
+ * EINVAL if cfg asks for something the chip cannot do.
+ */
+int
+gt911_init(struct gt911 *dev, const struct gt911_bus_ops *ops, void *arg,
+    const struct gt911_cfg *cfg)
 {
-	struct gt911_data *data = CONTAINER_OF(timer, struct gt911_data, timer);
+	if (cfg->addr != GT911_ADDR_LOW && cfg->addr != GT911_ADDR_HIGH)
+		return (EINVAL);
+	if (cfg->touch_num > GT911_MAX_POINTS)
+		return (EINVAL);
+	if (cfg->int_mode != GT911_INT_MODE_KEEP &&
+	    (cfg->int_mode < GT911_SW1_INT_RISING ||
+		cfg->int_mode > GT911_SW1_INT_HIGH))
+		return (EINVAL);
 
-	input_work_submit(&data->work);
+	memset(dev, 0, sizeof(*dev));
+	dev->ops = ops;
+	dev->arg = arg;
+	dev->cfg = *cfg;
+	dev->addr = cfg->addr;
+	dev->touch_num = GT911_MAX_POINTS;
+	return (0);
 }
-#endif
 
-static uint8_t gt911_get_firmware_checksum(const uint8_t *firmware)
+/*
+ * Resets the chip and selects its I2C address with the INT level (PG 4.1,
+ * 4.2): RESET low, INT at the address level, RESET released, INT held,
+ * then driven low and made an input. Then waits as PG 4.3 asks before a
+ * configuration is sent, so the chip is ready for gt911_probe(). Returns
+ * the error of a pin operation that failed.
+ */
+int
+gt911_reset(struct gt911 *dev)
 {
-	uint8_t sum = 0;
-	uint16_t i = 0;
+	const struct gt911_bus_ops *ops;
+	enum gt911_pin level;
+	int error;
 
-	for (i = 0; i < GT911_REG_CONFIG_SIZE - 2U; i++) {
-		sum += (*firmware);
-		firmware++;
-	}
+	ops = dev->ops;
+	dev->addr = dev->cfg.addr;
+	level = dev->addr == GT911_ADDR_HIGH ? GT911_PIN_HIGH : GT911_PIN_LOW;
 
-	return (~sum + 1U);
+	/* RESET first: until then the chip may be driving INT itself. */
+	if ((error = ops->rst_pin(dev->arg, true)) != 0)
+		return (error);
+	if ((error = ops->int_pin(dev->arg, level)) != 0)
+		return (error);
+	ops->delay_us(dev->arg, RST_LOW_US);
+	if ((error = ops->rst_pin(dev->arg, false)) != 0)
+		return (error);
+	ops->delay_us(dev->arg, INT_HOLD_US);
+	if ((error = ops->int_pin(dev->arg, GT911_PIN_LOW)) != 0)
+		return (error);
+	ops->delay_us(dev->arg, INT_LOW_US);
+	if ((error = ops->int_pin(dev->arg, GT911_PIN_INPUT)) != 0)
+		return (error);
+	ops->delay_us(dev->arg, CFG_WAIT_US);
+	return (0);
 }
 
-static bool gt911_verify_firmware(const uint8_t *firmware)
+static void
+info_from_cfg(struct gt911_info *info, const uint8_t *cfg)
 {
-	return ((firmware[GT911_REG_CONFIG_VERSION - GT911_REG_CONFIG] != 0U) &&
-		(gt911_get_firmware_checksum(firmware) == firmware[GT911_REG_CONFIG_SIZE - 2U]));
+	info->cfg_version = cfg[CFG_OFF(GT911_REG_CFG_VERSION)];
+	info->x_max = get_le16(cfg + CFG_OFF(GT911_REG_X_MAX));
+	info->y_max = get_le16(cfg + CFG_OFF(GT911_REG_Y_MAX));
+	info->touch_num = cfg[CFG_OFF(GT911_REG_TOUCH_NUM)] &
+	    GT911_TOUCH_NUM_MASK;
+	info->int_mode = cfg[CFG_OFF(GT911_REG_SW1)] & GT911_SW1_INT_MASK;
 }
 
-#if CONFIG_PM
-static void gt911_pm_state_exit(const struct device *dev, enum pm_state state)
+/*
+ * Identifies the chip and reads its configuration into info. If the
+ * address in use does not answer, tries the other one once: a panel whose
+ * INT line does not reach the host picks its own address. Only a GT911
+ * ("911") is accepted.
+ *
+ * Returns 0; EIO or another bus error if neither address answers or a
+ * read fails; ENODEV for another chip (its ID is in info->product); or
+ * EBADMSG if the configuration's checksum is wrong, its version is 0 or
+ * its touch number is not 1..5. After EBADMSG, info holds the fields as
+ * read and gt911_read_report() works, but gt911_configure() refuses to
+ * write.
+ */
+int
+gt911_probe(struct gt911 *dev, struct gt911_info *info)
 {
-	struct gt911_data *data = dev->data;
+	uint8_t id[GT911_ID_LEN], *cfg;
+	int error;
 
-	if (state == PM_STATE_STANDBY) {
-		/* GPIO expanders may sleep; defer access until the work queue runs. */
-		atomic_set(&data->restore_gpio, 1);
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-		k_work_submit(&data->work);
-#endif
+	memset(info, 0, sizeof(*info));
+	dev->cfg_ok = false;
+	dev->touch_num = GT911_MAX_POINTS;
+
+	error = read_regs(dev, GT911_REG_PRODUCT_ID, id, sizeof(id));
+	if (error == EIO) {
+		dev->addr = dev->addr == GT911_ADDR_LOW ? GT911_ADDR_HIGH :
+							  GT911_ADDR_LOW;
+		error = read_regs(dev, GT911_REG_PRODUCT_ID, id, sizeof(id));
+		if (error != 0)
+			dev->addr = dev->cfg.addr;
 	}
-}
-#endif /* CONFIG_PM */
+	if (error != 0)
+		return (error);
 
-static int gt911_init(const struct device *dev)
+	info->addr = dev->addr;
+	memcpy(info->product, id, GT911_PRODUCT_ID_LEN);
+	info->product[GT911_PRODUCT_ID_LEN] = '\0';
+	info->fw_version = get_le16(
+	    id + (GT911_REG_FW_VERSION - GT911_REG_PRODUCT_ID));
+	info->vendor_id = id[GT911_REG_VENDOR_ID - GT911_REG_PRODUCT_ID];
+	if (memcmp(id, "911", GT911_PRODUCT_ID_LEN) != 0)
+		return (ENODEV);
+
+	cfg = dev->cfg_blk;
+	error = read_regs(dev, GT911_CFG_FIRST, cfg, sizeof(dev->cfg_blk));
+	if (error != 0)
+		return (error);
+	info_from_cfg(info, cfg);
+	if (info->cfg_version == 0 ||
+	    gt911_cfg_checksum(cfg) != cfg[GT911_CFG_LEN] ||
+	    info->touch_num == 0 || info->touch_num > GT911_MAX_POINTS)
+		return (EBADMSG);
+
+	dev->cfg_ok = true;
+	dev->touch_num = info->touch_num;
+	info->cfg_ok = true;
+	return (0);
+}
+
+/*
+ * Writes the fields set in the gt911_cfg into the chip's configuration,
+ * only if cfg_write is set and only if one of them differs from what
+ * gt911_probe() read: the chip keeps its configuration in flash. The
+ * version byte stays as it is, since the chip takes a configuration of
+ * the same version when its contents changed (PG 3.2). The block goes out
+ * in one transfer with a new checksum and Config_Fresh set (PG 4.4), and
+ * is read back.
+ *
+ * Returns 0 (info->cfg_written says whether anything was written),
+ * EBADMSG if the configuration read at probe was not valid, EIO if the
+ * chip does not show the new configuration afterwards, or a bus error.
+ */
+int
+gt911_configure(struct gt911 *dev, struct gt911_info *info)
 {
-	const struct gt911_config *config = dev->config;
-	struct gt911_data *data = dev->data;
+	uint8_t buf[2 + GT911_CFG_LEN + 2], back[GT911_CFG_LEN + 1], *cfg;
+	const struct gt911_cfg *want;
+	uint8_t *p;
+	int error;
 
-	if (!i2c_is_ready_dt(&config->bus)) {
-		LOG_ERR_DEVICE_NOT_READY(config->bus.bus);
-		return -ENODEV;
+	info->cfg_written = false;
+	want = &dev->cfg;
+	if (!want->cfg_write)
+		return (0);
+	if (!dev->cfg_ok)
+		return (EBADMSG);
+
+	put_reg(buf, GT911_CFG_FIRST);
+	cfg = buf + 2;
+	memcpy(cfg, dev->cfg_blk, GT911_CFG_LEN);
+	if (want->x_max != 0)
+		put_le16(cfg + CFG_OFF(GT911_REG_X_MAX), want->x_max);
+	if (want->y_max != 0)
+		put_le16(cfg + CFG_OFF(GT911_REG_Y_MAX), want->y_max);
+	if (want->touch_num != 0) {
+		p = cfg + CFG_OFF(GT911_REG_TOUCH_NUM);
+		*p = (uint8_t)((*p & ~GT911_TOUCH_NUM_MASK) | want->touch_num);
 	}
-
-	data->dev = dev;
-	data->actual_address = config->bus.addr;
-
-	k_work_init(&data->work, gt911_work_handler);
-
-	int r;
-
-	if (config->int_gpio.port != NULL && !gpio_is_ready_dt(&config->int_gpio)) {
-		LOG_ERR_DEVICE_NOT_READY(config->int_gpio.port);
-		return -ENODEV;
+	if (want->int_mode != GT911_INT_MODE_KEEP) {
+		p = cfg + CFG_OFF(GT911_REG_SW1);
+		*p = (uint8_t)((*p & ~GT911_SW1_INT_MASK) | want->int_mode);
 	}
+	if (memcmp(cfg, dev->cfg_blk, GT911_CFG_LEN) == 0)
+		return (0);
 
-	if (config->rst_gpio.port != NULL) {
-		if (!gpio_is_ready_dt(&config->rst_gpio)) {
-			LOG_ERR_DEVICE_NOT_READY(config->rst_gpio.port);
-			return -ENODEV;
-		}
+	cfg[GT911_CFG_LEN] = gt911_cfg_checksum(cfg);
+	cfg[GT911_CFG_LEN + 1] = 1;
+	if ((error = xfer(dev, buf, sizeof(buf), NULL, 0)) != 0)
+		return (error);
+	dev->cnt.cfg_writes++;
 
-		r = gpio_pin_configure_dt(&config->rst_gpio, GPIO_OUTPUT_ACTIVE);
-		if (r < 0) {
-			LOG_ERR("Could not configure reset GPIO pin");
-			return r;
-		}
-	}
+	error = read_regs(dev, GT911_CFG_FIRST, back, sizeof(back));
+	if (error != 0)
+		return (error);
+	if (memcmp(back, cfg, sizeof(back)) != 0)
+		return (EIO);
 
-	/*
-	 * We need to configure the int-pin to 0, in order to enter the
-	 * AddressMode0. Keeping the INT pin low during the reset sequence
-	 * should result in the device selecting an I2C address of 0x5D.
-	 * A board that does not route the pin, or only permits it to be used
-	 * as an input, leaves the address to the strapping on the panel
-	 * instead, so alt-addr has to name the other one for the probing
-	 * below to find the device.
-	 */
-	if (config->int_gpio.port != NULL) {
-		r = gpio_pin_configure_dt(&config->int_gpio, GPIO_OUTPUT_INACTIVE);
-		if (r < 0) {
-			LOG_ERR("Could not configure int GPIO pin");
-			return r;
-		}
-	}
-	/* Delay at least 10 ms after power on before we configure gt911 */
-	k_sleep(K_MSEC(20));
-	if (config->rst_gpio.port != NULL) {
-		/* reset the device and configure the addr mode0 */
-		gpio_pin_set_dt(&config->rst_gpio, 1);
-		/* hold down at least 1us, 1ms here */
-		k_sleep(K_MSEC(1));
-		gpio_pin_set_dt(&config->rst_gpio, 0);
-		/* hold down at least 5ms. This is the point the INT pin must be low. */
-		k_sleep(K_MSEC(5));
-	}
-	/* hold down 100ms to make sure the address available */
-	k_sleep(K_MSEC(100));
-
-	if (config->int_gpio.port != NULL) {
-		r = gpio_pin_configure_dt(&config->int_gpio, GPIO_INPUT);
-		if (r < 0) {
-			LOG_ERR("Could not configure interrupt GPIO pin");
-			return r;
-		}
-	}
-
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-	r = gpio_pin_interrupt_configure_dt(&config->int_gpio, GPIO_INT_EDGE_TO_ACTIVE);
-	if (r < 0) {
-		LOG_ERR("Could not configure interrupt GPIO interrupt.");
-		return r;
-	}
-
-	gpio_init_callback(&data->int_gpio_cb, gt911_isr_handler, BIT(config->int_gpio.pin));
-#else
-	k_timer_init(&data->timer, gt911_timer_handler, NULL);
-#endif
-
-	/* check the Device ID first: '911' */
-	uint32_t reg_id = 0;
-	uint16_t reg_addr = sys_cpu_to_be16(GT911_DEVICE_ID);
-
-	if (config->alt_addr != 0x0) {
-		/*
-		 * The level of the INT pin during reset is used by the GT911
-		 * to select the I2C address mode. If an alternate I2C address
-		 * is set, we should probe the GT911 to determine which address
-		 * it actually selected. This is useful for boards that do not
-		 * route the INT pin, or can only read it as an input (IE when
-		 * using a level shifter).
-		 */
-		r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), &reg_id, sizeof(reg_id));
-		if (r < 0) {
-			/* Try alternate address */
-			data->actual_address = config->alt_addr;
-			r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), &reg_id,
-						 sizeof(reg_id));
-			LOG_INF("Device did not accept I2C address, "
-				"updated to 0x%02X",
-				data->actual_address);
-		}
-	} else {
-		r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), &reg_id, sizeof(reg_id));
-	}
-	if (r < 0) {
-		LOG_ERR("Device did not respond to I2C request");
-		return r;
-	}
-	switch (sys_cpu_to_le32(reg_id)) {
-	case GT911_PRODUCT_ID:
-	case GT912_PRODUCT_ID:
-	case GT927_PRODUCT_ID:
-	case GT928_PRODUCT_ID:
-	case GT967_PRODUCT_ID:
-	case GT9271_PRODUCT_ID:
-		break;
-	default:
-		LOG_ERR("Unexpected device id: %08x ", sys_cpu_to_le32(reg_id));
-		return -ENODEV;
-	}
-
-	/* need to setup the firmware first: read and write */
-	uint8_t gt911_config_firmware[GT911_REG_CONFIG_SIZE + 2] = {
-		(uint8_t)(GT911_REG_CONFIG >> 8), (uint8_t)GT911_REG_CONFIG};
-
-	reg_addr = sys_cpu_to_be16(GT911_REG_CONFIG);
-	r = gt911_i2c_write_read(dev, &reg_addr, sizeof(reg_addr), gt911_config_firmware + 2,
-				 GT911_REG_CONFIG_SIZE);
-	if (r < 0) {
-		return r;
-	}
-	if (!gt911_verify_firmware(gt911_config_firmware + 2)) {
-		return -ENODEV;
-	}
-
-	gt911_config_firmware[GT911_REG_CONFIG_TOUCH_NUM_OFFSET + 2] =
-		CONFIG_INPUT_GT911_MAX_TOUCH_POINTS;
-
-	gt911_config_firmware[GT911_REG_CONFIG_SIZE] =
-		gt911_get_firmware_checksum(gt911_config_firmware + 2);
-	gt911_config_firmware[GT911_REG_CONFIG_SIZE + 1] = 1;
-
-	r = gt911_i2c_write(dev, gt911_config_firmware, sizeof(gt911_config_firmware));
-	if (r < 0) {
-		return r;
-	}
-
-#ifdef CONFIG_INPUT_GT911_INTERRUPT
-	r = gpio_add_callback(config->int_gpio.port, &data->int_gpio_cb);
-	if (r < 0) {
-		LOG_ERR("Could not set gpio callback");
-		return r;
-	}
-#else
-	k_timer_start(&data->timer, K_MSEC(CONFIG_INPUT_GT911_PERIOD_MS),
-		      K_MSEC(CONFIG_INPUT_GT911_PERIOD_MS));
-#endif
-
-#if CONFIG_PM
-	/* We need to reconfigure the interrupt GPIO when waking up from
-	 * certain low power modes.
-	 */
-	pm_notifier_register(&data->pm_notifier_handle);
-#endif
-	return 0;
+	memcpy(dev->cfg_blk, cfg, GT911_CFG_LEN + 1);
+	info_from_cfg(info, cfg);
+	dev->touch_num = info->touch_num;
+	info->cfg_written = true;
+	return (0);
 }
 
-#if CONFIG_PM
-#define GT911_PM_NOTIFIER_FUNCS(n)                                                                 \
-static void gt911_##n##_pm_state_exit(enum pm_state state)                                         \
-{                                                                                                  \
-	gt911_pm_state_exit(DEVICE_DT_INST_GET(n), state);                                         \
+/*
+ * Arms the ESD check: the chip clears ESD_Check when it initialises, so a
+ * 0 read later means it re-initialised itself (PG 3.1). Returns 0 or a
+ * bus error.
+ */
+int
+gt911_esd_arm(struct gt911 *dev)
+{
+	return (write_reg(dev, GT911_REG_ESD_CHECK, GT911_ESD_ARMED));
 }
 
-#define GT911_PM_NOTIFIER(n)                                                                       \
-	.pm_notifier_handle = {                                                                    \
-		.state_exit = gt911_##n##_pm_state_exit,                                           \
-	},
-#else
-#define GT911_PM_NOTIFIER_FUNCS(n)
-#define GT911_PM_NOTIFIER(n)
-#endif /* CONFIG_PM */
+/*
+ * Reads ESD_Check. *reset_seen is true if it reads 0: the chip has
+ * re-initialised since gt911_esd_arm() and has its flash configuration
+ * again. Returns 0 or a bus error (then *reset_seen is false).
+ */
+int
+gt911_esd_check(struct gt911 *dev, bool *reset_seen)
+{
+	uint8_t v;
+	int error;
 
-#define GT911_INIT(index)                                                                          \
-	BUILD_ASSERT(!IS_ENABLED(CONFIG_INPUT_GT911_INTERRUPT) ||                                  \
-			     DT_INST_NODE_HAS_PROP(index, irq_gpios),                              \
-		     "CONFIG_INPUT_GT911_INTERRUPT applies to every GT911, so none of "            \
-		     "them may leave irq-gpios out");                                              \
-	static const struct gt911_config gt911_config_##index = {                                  \
-		.common = INPUT_TOUCH_DT_INST_COMMON_CONFIG_INIT(index),		           \
-		.bus = I2C_DT_SPEC_INST_GET(index),                                                \
-		.rst_gpio = GPIO_DT_SPEC_INST_GET_OR(index, reset_gpios, {0}),                     \
-		.int_gpio = GPIO_DT_SPEC_INST_GET_OR(index, irq_gpios, {0}),                       \
-		.alt_addr = DT_INST_PROP_OR(index, alt_addr, 0),                                   \
-	};                                                                                         \
-	GT911_PM_NOTIFIER_FUNCS(index)                                                             \
-	static struct gt911_data gt911_data_##index = {                                            \
-		GT911_PM_NOTIFIER(index)                                                           \
-	};                                                                                         \
-	DEVICE_DT_INST_DEFINE(index, gt911_init, NULL, &gt911_data_##index, &gt911_config_##index, \
-			      POST_KERNEL, CONFIG_INPUT_INIT_PRIORITY, NULL);
+	*reset_seen = false;
+	if ((error = read_regs(dev, GT911_REG_ESD_CHECK, &v, 1)) != 0)
+		return (error);
+	if (v == 0) {
+		*reset_seen = true;
+		dev->cnt.esd_resets++;
+	}
+	return (0);
+}
 
-DT_INST_FOREACH_STATUS_OKAY(GT911_INIT)
+/*
+ * Reads one coordinate report: the status byte and every point the chip
+ * may report in one transfer (PG 3.3), then clears the status. The status
+ * is cleared only after a good read: while it is set the chip keeps the
+ * report and pulses INT again (PG 5), so a failed read loses nothing.
+ *
+ * Returns 0 with rep->ready false if no report was ready (the status is
+ * left alone); 0 with the report in rep; EBADMSG, with no points, for a
+ * report that counts more points than the chip may have (it is cleared
+ * and dropped); or the bus error of the read. A failed clear is counted
+ * in xfer_errors but the report is still returned: the chip then
+ * announces the same report again.
+ */
+int
+gt911_read_report(struct gt911 *dev, struct gt911_report *rep)
+{
+	uint8_t raw[GT911_REPORT_LEN];
+	int error;
+
+	error = read_regs(dev, GT911_REG_STATUS, raw,
+	    1 + (size_t)GT911_POINT_LEN * dev->touch_num);
+	if (error != 0) {
+		memset(rep, 0, sizeof(*rep));
+		return (error);
+	}
+	error = gt911_parse_report(raw, dev->touch_num, rep);
+	if (!rep->ready) {
+		dev->cnt.not_ready++;
+		return (0);
+	}
+	if (error == EBADMSG)
+		dev->cnt.bad_frames++;
+	else if (rep->large)
+		dev->cnt.large++;
+	(void)write_reg(dev, GT911_REG_STATUS, 0);
+	return (error);
+}
+
+void
+gt911_get_counters(const struct gt911 *dev, struct gt911_counters *cnt)
+{
+	*cnt = dev->cnt;
+}

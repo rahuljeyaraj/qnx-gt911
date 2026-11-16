@@ -15,5 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Build system and an empty mtouch plug-in.
+- GT911 protocol layer: reset with I2C address selection, chip
+  identification, configuration check and optional update, coordinate
+  reports and the ESD check. The plug-in does not use it yet.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main
