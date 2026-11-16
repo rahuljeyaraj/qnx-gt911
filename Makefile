@@ -5,7 +5,8 @@
 # with qcc, and runs the host unit tests. See docs/build.md.
 #
 #   make          build build/aarch64le/libmtouch-gt911.so (needs the SDP
-#                 environment: source <sdp>/qnxsdp-env.sh)
+#                 environment, source <sdp>/qnxsdp-env.sh, and
+#                 RPI_GPIO_INC)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 #   make help     list the targets
@@ -17,16 +18,23 @@ SONAME	= $(NAME).1
 OUT	= build/aarch64le
 TARGET	= $(OUT)/$(NAME)
 
+# Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
+# (<checkout>/resmgr/public). Required: the header is not in the SDP and
+# not in this repository.
+RPI_GPIO_INC ?=
+RPI_GPIO_URL = https://gitlab.com/qnx/projects/rpi-gpio
+
 QCC	= qcc -Vgcc_ntoaarch64le
 NM	= ntoaarch64-nm
 
 # Each source file is built with one of two flag sets:
-#   QNX   mtouch glue; QNX OS and mtouch (input/) headers
+#   QNX   mtouch glue and QNX platform code; QNX OS and mtouch (input/)
+#         headers
 #   PORT  portable C99; no OS headers, also built by the host tests
-QNX_SRCS = src/gt911_mtouch.c
+QNX_SRCS = src/gt911_mtouch.c src/gt911_qnx.c
 PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c
 
-QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
+QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I$(RPI_GPIO_INC)
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
 
 # Only the two entry points mtouch looks up are visible outside the
@@ -55,6 +63,12 @@ QCC_GOALS = $(filter-out check clean help,$(or $(MAKECMDGOALS),all))
 ifneq ($(QCC_GOALS),)
 ifeq ($(QNX_TARGET),)
 $(error QNX_TARGET is not set. Run "source <sdp>/qnxsdp-env.sh" first; see docs/build.md)
+endif
+ifeq ($(RPI_GPIO_INC),)
+$(error RPI_GPIO_INC is not set. Clone $(RPI_GPIO_URL) and pass RPI_GPIO_INC=<checkout>/resmgr/public; see docs/build.md)
+endif
+ifeq ($(wildcard $(RPI_GPIO_INC)/sys/rpi_gpio.h),)
+$(error $(RPI_GPIO_INC)/sys/rpi_gpio.h not found. RPI_GPIO_INC must name <checkout>/resmgr/public of $(RPI_GPIO_URL))
 endif
 endif
 
@@ -91,7 +105,7 @@ clean:
 help:
 	@echo "Targets:"
 	@echo "  all    build $(TARGET)"
-	@echo "         (default; needs the QNX SDP)"
+	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
 

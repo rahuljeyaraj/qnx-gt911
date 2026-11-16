@@ -21,5 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contact tracking: stable contact IDs, releases, and swapped or
   inverted axes.
 - A simulated GT911 and a scenario player for the host tests.
+- QNX platform layer: I2C through the QNX I2C framework, the INT and
+  RESET pins and INT events through rpi_gpio. The plug-in does not use
+  it yet.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main
