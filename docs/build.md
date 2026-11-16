@@ -49,8 +49,9 @@ make SIM=1 RPI_GPIO_INC=<rpi-gpio>/resmgr/public
 
 builds `build/aarch64le-sim/libmtouch-gt911.so`, the plug-in with a
 simulated GT911 inside, for trying the driver with mtouch and Screen
-without a touch panel (option `backend=sim`). The two builds use
-separate directories; the check tool is built only without `SIM`.
+without a touch panel (option `backend=sim`, see
+[usage.md](usage.md#the-simulator-build)). The two builds use separate
+directories; the check tool is built only without `SIM`.
 
 ## Run the host tests
 
@@ -73,18 +74,8 @@ CI runs the same tests with sanitizers:
 make -C tests check CC=gcc CFLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -g"
 ```
 
-## Try the plug-in
+## Next
 
-Copy `libmtouch-gt911.so` and
-[config/mtouch.conf.example](../config/mtouch.conf.example) to one
-directory on the target, then run a second mtouch in debug mode, which
-does not connect to Screen:
-
-```sh
-cd <dir>
-LD_LIBRARY_PATH=$PWD:$LD_LIBRARY_PATH mtouch -d -c $PWD/mtouch.conf.example
-```
-
-The driver logs its version to the system log (`slog2info`). Stop this
-mtouch with `kill <pid>`, not by name, so that the system's own mtouch
-keeps running.
+[usage.md](usage.md) describes the configuration and how to run the
+driver; [testing.md](testing.md) lists the tests, on the build machine
+and on the Pi.

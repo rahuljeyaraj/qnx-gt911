@@ -31,5 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A build with the simulated GT911 inside the plug-in (`make SIM=1`,
   option `backend=sim`): scenario files and a control file give mtouch
   and Screen touches and faults without a touch panel.
+- Documentation: configuration and options (`docs/usage.md`) and tests
+  (`docs/testing.md`).
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

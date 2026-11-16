@@ -13,8 +13,10 @@ Raspberry Pi 4 Model B.
 
 ## Status
 
-Early development. The driver is not usable yet. Options, file names and
-the source layout will change without notice until the first release.
+Early development. The driver runs in mtouch on the Raspberry Pi 4 with
+a simulated GT911; it has not been tested with a touch panel yet.
+Options, file names and the source layout will change without notice
+until the first release.
 
 ## Planned supported hardware
 
@@ -33,6 +35,13 @@ and BSP build each release was tested with.
 See [docs/build.md](docs/build.md). You need your own QNX SDP 8.0
 installation: this repository contains no QNX SDP files, and releases are
 source only.
+
+## Using and testing
+
+[docs/usage.md](docs/usage.md) describes the `mtouch.conf` section, the
+driver options and the build with a simulated GT911.
+[docs/testing.md](docs/testing.md) lists the tests and what passes.
+[docs/hardware-setup.md](docs/hardware-setup.md) shows the wiring.
 
 ## Licence
 

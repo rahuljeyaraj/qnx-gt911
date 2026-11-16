@@ -37,6 +37,8 @@
 #   sim_ctl         with backend=sim: control file, run and deleted
 #                   when it appears
 #
+# docs/usage.md describes each option.
+#
 # "display = 1" attaches the touch screen to Screen's display 1.
 
 begin mtouch
