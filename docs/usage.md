@@ -132,13 +132,14 @@ limitations".
 
 QNX's platform lifecycle manager, `plms`, can start mtouch with the
 driver once the I2C and GPIO resource managers are up, and start it
-again if it ends. A component for it:
+again if it ends. A component for it, also in
+[config/plms.conf.example](../config/plms.conf.example):
 
 ```
 component "gt911_touch" {
     task "main" {
         command = "/system/bin/mtouch"
-        args = "-c <dir>/mtouch.conf"
+        args = "-U <user> -c <dir>/mtouch.conf"
         env = ["LD_LIBRARY_PATH=<dir>:/proc/boot:/system/lib:/system/lib/dll"]
         waitfor_pathname("/dev/gpio/msg", 100, 10000)
         waitfor_pathname("/dev/i2c1", 100, 10000)
@@ -165,6 +166,76 @@ component "gt911_touch" {
   driver's directory in that path too.
 - Stopping plms does not stop the mtouch it started; stop that one too,
   by its pid.
+- `plms` and its library `libplms.so.1` are part of the QNX SDP; copy
+  them to the target if its image does not have them.
+
+### Which user mtouch runs as
+
+mtouch has to start as root: it asks Screen for a privileged
+connection, which Screen refuses to other users. An mtouch started as
+another user, for example with the `user` setting of a plms task, logs
+`screen_context_create failed` and tries again, and Screen gets no
+touches.
+
+`-U <user>` makes mtouch switch to that user once the driver has
+started and mtouch is connected to Screen; the log then shows
+`switched to user setup [<user>]`. The driver opens the I2C device and
+rpi_gpio while it starts and keeps them open. Use a user in the `i2c`
+and `gpio` groups, such as `qnxuser` on the Quick Start Target Image.
+When plms starts mtouch again, it starts as root again and switches
+again.
+
+In debug mode (`-d`), mtouch does not connect to Screen and can run as
+that user from the start.
+
+### Starting at boot
+
+On the Raspberry Pi 4 Quick Start Target Image, the system starts its
+own mtouch from `/system/etc/startup/post_startup.sh` before it starts
+`rpi_gpio`, so the driver cannot run in that mtouch. Instead,
+[config/start-touch.sh.example](../config/start-touch.sh.example)
+replaces it with the driver's mtouch under plms once the system is up:
+it waits for the GPIO resource manager, the I2C bus and Screen, stops
+the system's mtouch, and starts the `gt911_touch` component.
+
+1. Put `libmtouch-gt911.so`, `mtouch.conf`, `plms.conf` (from
+   `config/plms.conf.example`) and `start-touch.sh` (from
+   `config/start-touch.sh.example`) in one directory, such as
+   `/data/gt911`. Add `plms` and `libplms.so.1` if the image has no
+   plms. Set that directory in `plms.conf` and `start-touch.sh`, and
+   make `start-touch.sh` executable.
+2. As root, keep a copy of `/system/etc/startup/post_startup.sh`, then
+   add this line before its final `exit 0`:
+   ```
+   /data/gt911/start-touch.sh &
+   ```
+3. Reboot. `pidin -f anU | grep mtouch` shows one mtouch, running as the
+   user given with `-U`. The script logs to `start-touch.log` in its
+   directory.
+
+To boot with the system's mtouch again, put the original
+`post_startup.sh` back. An update of the system partition replaces the
+file, so add the line again after one.
+
+### Running with other GPIO drivers
+
+On the Raspberry Pi 4, `rpi_gpio` owns the GPIO interrupt and passes
+pin events to its clients as pulses. Each pin can have one event
+client: a second client asking for events on the same pin gets
+`EBUSY`.
+
+- The driver takes events on the INT pin (`int_gpio`, GPIO4 by
+  default) and drives the RESET pin (`rst_gpio`, GPIO27 by default).
+  Other drivers can take events on other pins through rpi_gpio at the
+  same time.
+- Other drivers that need GPIO interrupts should get them from rpi_gpio
+  too, rather than attaching the GPIO interrupt themselves.
+- Each driver runs in its own process, and each can be a plms component
+  of its own with its own `recovery` task, so plms restarts only the
+  one that ended.
+- Other devices on the same I2C bus need other addresses than the
+  GT911's (`0x5d` or `0x14`). The driver does not change the bus speed,
+  which applies to every device on the bus.
 
 ### What the driver logs
 

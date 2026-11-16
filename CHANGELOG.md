@@ -41,5 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: configuration and options (`docs/usage.md`), tests
   (`docs/testing.md`), the layers and the state machine
   (`docs/architecture.md`), and running the driver under plms.
+- Running the driver as a service: examples for plms and for starting
+  it at boot (`config/plms.conf.example`,
+  `config/start-touch.sh.example`), and documentation on the user
+  mtouch runs as and on running next to other drivers that use
+  rpi_gpio.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main

@@ -175,6 +175,26 @@ mtouch (a new pid), and the application, still running, gets the
 scenario's touches again. Afterwards stop plms, then its mtouch, and
 start the system's mtouch again.
 
+**As another user**: the component with `-U <user>` in `args`.
+**Pass:** `pidin -f anU` shows mtouch with that user's ID, the log has
+`switched to user setup [<user>]`, and the application gets the touches,
+also after each `kill -SEGV`.
+
+**From boot**: set up as in
+[usage.md](usage.md#starting-at-boot) and reboot. **Pass:** one mtouch
+runs, as the `-U` user, with the driver's configuration;
+`start-touch.log` names the system mtouch it stopped; a tap through
+the control file reaches the application, also after a `kill -SEGV`.
+Afterwards put the original `post_startup.sh` back.
+
+**Next to another driver under plms**: a module with this component
+and another driver's component, for example an io-sock instance of a
+network driver. Kill each driver's process in turn with
+`kill -SEGV <pid>` while the application logs touches and a loop uses
+the other driver. **Pass:** plms starts only the killed one again;
+touches keep arriving while the other driver restarts, and the other
+driver keeps working while mtouch restarts.
+
 ## The Pi's I2C bus and pins
 
 `gt911-check` tests the I2C bus and the INT and RESET pins on the Pi,

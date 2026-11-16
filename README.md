@@ -39,11 +39,12 @@ source only.
 ## Using and testing
 
 [docs/usage.md](docs/usage.md) describes the `mtouch.conf` section, the
-driver options, recovery, running under plms and the build with a
-simulated GT911. [docs/testing.md](docs/testing.md) lists the tests and
-what passes. [docs/architecture.md](docs/architecture.md) shows how the
-driver is built. [docs/hardware-setup.md](docs/hardware-setup.md) shows
-the wiring.
+driver options, recovery, running as a service under plms (as a
+non-root user, from boot, next to other GPIO drivers) and the build
+with a simulated GT911. [docs/testing.md](docs/testing.md) lists the
+tests and what passes. [docs/architecture.md](docs/architecture.md)
+shows how the driver is built.
+[docs/hardware-setup.md](docs/hardware-setup.md) shows the wiring.
 
 ## Licence
 
