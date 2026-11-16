@@ -6,16 +6,17 @@
 /*
  * The mtouch plug-in: the entry points mtouch calls when it loads and
  * unloads libmtouch-gt911.so, the driver options from the "options" line
- * of mtouch.conf, the start of the touch controller, and the event thread
- * that hands its touch reports to mtouch.
+ * of mtouch.conf, and the event thread that runs the driver core
+ * (gt911_core.c) on the events of the platform layer.
  *
  * mtouch's own thread runs mtouch_driver_init() and mtouch_driver_fini().
- * Between the two, one event thread owns the chip. It waits for the
- * events of the platform layer (an INT edge, the periodic tick, a stop
- * request), reads one report per INT edge, updates the contact slots and
- * passes every slot to mtouch in one packet. mtouch calls the callbacks
- * below from inside mtouch_driver_process_packet(), on the event thread,
- * so they read the packet without a lock.
+ * Between the two, one event thread owns the chip. It waits for an INT
+ * edge, the periodic tick, the poll timer or a stop request, and hands
+ * each to the core, which reads the reports and recovers from faults.
+ * The core passes every slot to mtouch in one packet through the hooks
+ * below; mtouch calls the callbacks from inside
+ * mtouch_driver_process_packet(), on the event thread, so they read the
+ * packet without a lock.
  *
  * In a build with SIM=1, the option backend=sim puts the simulated GT911
  * (gt911_simdev.c) in place of the I2C and GPIO drivers.
@@ -40,6 +41,7 @@
 
 #include "gt911.h"
 #include "gt911_contacts.h"
+#include "gt911_core.h"
 #include "gt911_qnx.h"
 #include "gt911_reg.h"
 #include "version.h"
@@ -66,11 +68,12 @@
 #define GT911_PATH_WAIT_MS 10000
 #define GT911_GPIO_PATH	   "/dev/gpio/msg"
 
-/* Period of the tick that runs the ESD check (PG 3.1). */
+/*
+ * Period of the tick that runs the ESD check (PG 3.1), looks for
+ * reports INT did not announce, and retries a chip that is not
+ * answering.
+ */
 #define GT911_TICK_MS 1000
-
-/* Lines logged per kind of fault and second; the rest are counted. */
-#define GT911_LOG_BURST 5
 
 #ifdef GT911_SIM
 /* Scan period of the simulated chip. */
@@ -107,33 +110,10 @@ struct gt911_opts {
 	char sim_ctl[PATH_MAX];
 };
 
-/* Kinds of log line that are rate-limited. */
-enum gt911_log_kind {
-	GT911_LOG_READ,	     /* report read failed */
-	GT911_LOG_BAD_FRAME, /* report with a bad point count */
-	GT911_LOG_ESD,	     /* ESD check failed or saw a re-init */
-	GT911_LOG_SLOT_FULL, /* more fingers than slots */
-	GT911_LOG_SIM,	     /* sim_ctl problems */
-	GT911_LOG_KINDS,
-};
-
-struct gt911_ratelimit {
-	uint64_t start_ms; /* start of the current second */
-	uint32_t n;	   /* lines logged in it */
-	uint32_t dropped;  /* lines not logged in it */
-};
-
 /* What mtouch reads through the callbacks: a copy of every slot. */
 struct gt911_packet {
 	uint8_t n;
 	struct gt911_slot slot[GT911_MAX_POINTS];
-};
-
-/* The counters as last logged, to log them only when they change. */
-struct gt911_logged {
-	struct gt911_counters cnt;
-	uint32_t packets;
-	uint32_t slot_full;
 };
 
 struct gt911_dev {
@@ -148,22 +128,12 @@ struct gt911_dev {
 	char simbuf[GT911_SIM_FILE_MAX];
 #endif
 
-	struct gt911 chip;
-	struct gt911_info info;
-	struct gt911_contacts contacts;
-	enum gt911_qnx_edge edge;
-	uint16_t width; /* reported to mtouch */
-	uint16_t height;
-
+	/* Event thread only, after init. */
+	struct gt911_core core;
 	struct mtouch_device *mtouch;
 	pthread_t thread;
-
-	/* Event thread only. */
 	pthread_t self; /* the event thread, as it sees itself */
 	struct gt911_packet pkt;
-	uint32_t packets; /* packets passed to mtouch */
-	struct gt911_ratelimit rl[GT911_LOG_KINDS];
-	struct gt911_logged logged;
 
 	/*
 	 * The callbacks check that mtouch calls them on the event thread
@@ -186,44 +156,6 @@ now_ms(void)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
-}
-
-static const char *const log_kind_name[GT911_LOG_KINDS] = {
-	[GT911_LOG_READ] = "report read",
-	[GT911_LOG_BAD_FRAME] = "bad report",
-	[GT911_LOG_ESD] = "ESD check",
-	[GT911_LOG_SLOT_FULL] = "too many fingers",
-	[GT911_LOG_SIM] = "sim_ctl",
-};
-
-/*
- * Returns true if a line of this kind may be logged now: at most
- * GT911_LOG_BURST per second, so a fault that repeats on every report
- * cannot flood the log. The first line of a new second says how many
- * were left out in the one before. Event thread.
- */
-static bool
-log_ok(struct gt911_dev *dev, enum gt911_log_kind kind)
-{
-	struct gt911_ratelimit *rl = &dev->rl[kind];
-	uint64_t now;
-
-	now = now_ms();
-	if (now - rl->start_ms >= 1000) {
-		if (rl->dropped != 0)
-			mtouch_warn(GT911_DEVNAME,
-			    "%u more '%s' lines not logged", rl->dropped,
-			    log_kind_name[kind]);
-		rl->start_ms = now;
-		rl->n = 0;
-		rl->dropped = 0;
-	}
-	if (rl->n < GT911_LOG_BURST) {
-		rl->n++;
-		return (true);
-	}
-	rl->dropped++;
-	return (false);
 }
 
 static void
@@ -433,37 +365,28 @@ log_opts(const struct gt911_opts *o)
 		    o->sim_ctl[0] != '\0' ? o->sim_ctl : "-");
 }
 
+/* The settings of the driver core, from the options. */
 static void
-log_counters(struct gt911_dev *dev)
+core_cfg(const struct gt911_opts *o, struct gt911_core_cfg *cc)
 {
-	struct gt911_counters c;
-
-	gt911_get_counters(&dev->chip, &c);
-	mtouch_info(GT911_DEVNAME,
-	    "packets %u, not ready %u, bad reports %u, I2C errors %u, "
-	    "large %u, too many fingers %u, ESD re-inits %u, config writes %u",
-	    dev->packets, c.not_ready, c.bad_frames, c.xfer_errors, c.large,
-	    dev->contacts.slot_full, c.esd_resets, c.cfg_writes);
-	dev->logged.cnt = c;
-	dev->logged.packets = dev->packets;
-	dev->logged.slot_full = dev->contacts.slot_full;
-}
-
-/* With verbose=1, logs the counters on a tick when any has changed. */
-static void
-log_counters_on_change(struct gt911_dev *dev)
-{
-	struct gt911_counters c;
-
-	gt911_get_counters(&dev->chip, &c);
-	if (memcmp(&c, &dev->logged.cnt, sizeof(c)) != 0 ||
-	    dev->packets != dev->logged.packets ||
-	    dev->contacts.slot_full != dev->logged.slot_full)
-		log_counters(dev);
+	memset(cc, 0, sizeof(*cc));
+	cc->chip.addr = (uint8_t)o->addr;
+	cc->chip.cfg_write = o->cfg_write != 0;
+	cc->chip.x_max = (uint16_t)o->x_max;
+	cc->chip.y_max = (uint16_t)o->y_max;
+	/* Without cfg_write, max_touch only limits what is reported. */
+	cc->chip.touch_num = o->cfg_write != 0 ? (uint8_t)o->max_touch : 0;
+	cc->chip.int_mode = o->int_mode;
+	cc->swap_xy = o->swap_xy != 0;
+	cc->invert_x = o->invert_x != 0;
+	cc->invert_y = o->invert_y != 0;
+	cc->max_touch = (uint8_t)o->max_touch;
+	cc->width = (uint16_t)o->width;
+	cc->height = (uint16_t)o->height;
 }
 
 /*
- * The mtouch callbacks. packet is dev->pkt, filled in by send_packet();
+ * The mtouch callbacks. packet is dev->pkt, filled in by h_packet();
  * digit_idx is the slot number, so the contact ID is too. A slot that is
  * free, or that shows a finger lifting in this packet, is not down; the
  * lifting one still has its last position.
@@ -528,97 +451,134 @@ get_down_count(void *packet, uint32_t *down_count, void *arg)
 	return (EOK);
 }
 
+/* What mtouch is told about the touch area, from the core. */
+static void
+fill_params(const struct gt911_dev *dev, mtouch_driver_params_t *params)
+{
+	memset(params, 0, sizeof(*params));
+	params->capabilities = MTOUCH_CAPABILITIES_CONTACT_ID |
+	    MTOUCH_CAPABILITIES_COORDS | MTOUCH_CAPABILITIES_CONTACT_COUNT;
+	params->flags = 0;
+	params->max_touchpoints = dev->core.contacts.nslots;
+	params->width = dev->core.width;
+	params->height = dev->core.height;
+}
+
+/*
+ * The core's hooks. They run on the event thread, or at init on
+ * mtouch's thread before the event thread exists.
+ */
+
 /*
  * Passes every slot to mtouch in one packet: mtouch takes a contact that
- * is missing from a packet as lifted. Event thread.
+ * is missing from a packet as lifted.
  */
 static void
-send_packet(struct gt911_dev *dev)
+h_packet(void *arg, const struct gt911_contacts *c)
 {
-	dev->pkt.n = dev->contacts.nslots;
-	memcpy(dev->pkt.slot, dev->contacts.slot, sizeof(dev->pkt.slot));
+	struct gt911_dev *dev = arg;
+
+	dev->pkt.n = c->nslots;
+	memcpy(dev->pkt.slot, c->slot, sizeof(dev->pkt.slot));
 	atomic_store(&dev->in_packet, true);
 	mtouch_driver_process_packet(dev->mtouch, &dev->pkt, dev,
 	    MTOUCH_PARSER_FLAG_NONE);
 	atomic_store(&dev->in_packet, false);
-	dev->packets++;
-}
-
-/* Lifts every finger that is down, so none stays down in Screen. */
-static void
-release_all(struct gt911_dev *dev)
-{
-	if (gt911_contacts_down(&dev->contacts) == 0)
-		return;
-	gt911_contacts_release_all(&dev->contacts);
-	send_packet(dev);
-}
-
-static int
-int_arm(struct gt911_dev *dev, enum gt911_qnx_edge edge)
-{
-#ifdef GT911_SIM
-	if (dev->sd != NULL) {
-		gt911_simdev_arm(dev->sd, edge != GT911_QNX_EDGE_NONE);
-		return (0);
-	}
-#endif
-	return (gt911_qnx_int_arm(dev->q, edge));
 }
 
 /*
- * Writes the I2C driver's status after the last failed transfer into buf
- * as " (I2C status 0x..)", for a log line; empty for the simulator.
+ * The size or slot count changed: a chip that was not there at init has
+ * answered, or another panel was plugged in.
  */
-static const char *
-i2c_status(const struct gt911_dev *dev, char *buf, size_t size)
+static void
+h_geometry(void *arg)
 {
-	buf[0] = '\0';
-	if (dev->opts.backend == GT911_BACKEND_I2C)
-		snprintf(buf, size, " (I2C status 0x%x)",
-		    gt911_qnx_i2c_status(dev->q));
-	return (buf);
+	struct gt911_dev *dev = arg;
+	mtouch_driver_params_t params;
+	struct mtouch_device *m;
+
+	fill_params(dev, &params);
+	m = mtouch_driver_device_update(dev->mtouch, &params);
+	if (m == NULL)
+		mtouch_error(GT911_DEVNAME,
+		    "mtouch did not take the new touch area");
+	else
+		dev->mtouch = m;
 }
 
-/* INT edge: one report read, then a packet if the chip had one. */
-static void
-on_int(struct gt911_dev *dev)
+static int
+h_int_arm(void *arg, enum gt911_edge edge)
 {
-	struct gt911_report rep;
-	uint32_t slot_full;
-	char st[32];
-	int error;
+	struct gt911_dev *dev = arg;
 
-	error = gt911_read_report(&dev->chip, &rep);
-	if (error == EBADMSG) {
-		/* Corrupt data must not move or lift a finger. */
-		if (log_ok(dev, GT911_LOG_BAD_FRAME))
-			mtouch_warn(GT911_DEVNAME,
-			    "dropped a report with more points than the chip "
-			    "reports");
-		return;
+#ifdef GT911_SIM
+	if (dev->sd != NULL) {
+		gt911_simdev_arm(dev->sd, edge != GT911_EDGE_NONE);
+		return (0);
 	}
-	if (error != 0) {
-		/*
-		 * The status stays set, so the chip signals the same report
-		 * again (PG 5).
-		 */
-		if (log_ok(dev, GT911_LOG_READ))
-			mtouch_warn(GT911_DEVNAME, "report read failed: %s%s",
-			    strerror(error), i2c_status(dev, st, sizeof(st)));
-		return;
+#endif
+	switch (edge) {
+	case GT911_EDGE_RISING:
+		return (gt911_qnx_int_arm(dev->q, GT911_QNX_EDGE_RISING));
+	case GT911_EDGE_FALLING:
+		return (gt911_qnx_int_arm(dev->q, GT911_QNX_EDGE_FALLING));
+	default:
+		return (gt911_qnx_int_arm(dev->q, GT911_QNX_EDGE_NONE));
 	}
-	if (!rep.ready)
-		return;
+}
 
-	slot_full = dev->contacts.slot_full;
-	gt911_contacts_update(&dev->contacts, &rep);
-	if (dev->contacts.slot_full != slot_full &&
-	    log_ok(dev, GT911_LOG_SLOT_FULL))
-		mtouch_warn(GT911_DEVNAME,
-		    "more than %u fingers: the others are not reported",
-		    dev->contacts.nslots);
-	send_packet(dev);
+static int
+h_poll(void *arg, bool on)
+{
+	struct gt911_dev *dev = arg;
+
+	if (on)
+		return (gt911_qnx_poll_start(dev->q, GT911_POLL_MS));
+	return (gt911_qnx_poll_stop(dev->q));
+}
+
+/*
+ * Some I2C drivers do not support a bus reset and refuse it; the chip's
+ * own reset follows either way.
+ */
+static void
+h_bus_reset(void *arg)
+{
+	struct gt911_dev *dev = arg;
+
+	(void)gt911_qnx_i2c_bus_reset(dev->q);
+}
+
+static void
+h_xfer_detail(void *arg, char *buf, size_t size)
+{
+	struct gt911_dev *dev = arg;
+
+	snprintf(buf, size, " (I2C status 0x%x)", gt911_qnx_i2c_status(dev->q));
+}
+
+static void
+h_log(void *arg, enum gt911_log_level level, const char *line)
+{
+	(void)arg;
+	switch (level) {
+	case GT911_LVL_INFO:
+		mtouch_info(GT911_DEVNAME, "%s", line);
+		break;
+	case GT911_LVL_WARN:
+		mtouch_warn(GT911_DEVNAME, "%s", line);
+		break;
+	default:
+		mtouch_error(GT911_DEVNAME, "%s", line);
+		break;
+	}
+}
+
+static uint64_t
+h_now_ms(void *arg)
+{
+	(void)arg;
+	return (now_ms());
 }
 
 #ifdef GT911_SIM
@@ -691,14 +651,14 @@ run_sim_ctl(struct gt911_dev *dev)
 		dev->opts.sim_ctl[0] = '\0';
 	}
 	if (error != 0) {
-		if (log_ok(dev, GT911_LOG_SIM))
+		if (gt911_core_log_ok(&dev->core, GT911_LOG_SIM))
 			mtouch_error(GT911_DEVNAME, "sim_ctl %s: %s", path,
 			    strerror(error));
 		return;
 	}
 	error = gt911_simdev_ctl(dev->sd, dev->simbuf, len, &line);
 	if (error != 0) {
-		if (log_ok(dev, GT911_LOG_SIM))
+		if (gt911_core_log_ok(&dev->core, GT911_LOG_SIM))
 			log_sim_parse("sim_ctl", path, error, line);
 		return;
 	}
@@ -708,30 +668,13 @@ run_sim_ctl(struct gt911_dev *dev)
 #endif /* GT911_SIM */
 
 /*
- * The tick: the ESD check (PG 3.1). The chip clears ESD_Check when it
- * initialises, so 0 there means it has re-initialised itself since the
- * check was armed, from its flash configuration.
+ * The tick: the core's ESD check, INT watch or recovery retry, then the
+ * sim_ctl file and the checks of this file.
  */
 static void
 on_tick(struct gt911_dev *dev)
 {
-	bool reset_seen;
-	int error;
-
-	error = gt911_esd_check(&dev->chip, &reset_seen);
-	if (error != 0) {
-		if (log_ok(dev, GT911_LOG_ESD))
-			mtouch_warn(GT911_DEVNAME, "ESD check failed: %s",
-			    strerror(error));
-	} else if (reset_seen) {
-		if (log_ok(dev, GT911_LOG_ESD))
-			mtouch_warn(GT911_DEVNAME,
-			    "the chip re-initialised itself (ESD check)");
-		error = gt911_esd_arm(&dev->chip);
-		if (error != 0 && log_ok(dev, GT911_LOG_ESD))
-			mtouch_warn(GT911_DEVNAME,
-			    "arming the ESD check failed: %s", strerror(error));
-	}
+	gt911_core_tick(&dev->core);
 #ifdef GT911_SIM
 	if (dev->sd != NULL && dev->opts.sim_ctl[0] != '\0')
 		run_sim_ctl(dev);
@@ -742,7 +685,7 @@ on_tick(struct gt911_dev *dev)
 		dev->cb_outside_logged = true;
 	}
 	if (dev->opts.verbose)
-		log_counters_on_change(dev);
+		gt911_core_log_counters_on_change(&dev->core);
 }
 
 /*
@@ -774,8 +717,10 @@ event_thread(void *arg)
 		}
 		switch (ev) {
 		case GT911_QNX_EV_INT:
+			gt911_core_int(&dev->core);
+			break;
 		case GT911_QNX_EV_POLL:
-			on_int(dev);
+			gt911_core_poll(&dev->core);
 			break;
 		case GT911_QNX_EV_TICK:
 			on_tick(dev);
@@ -791,7 +736,7 @@ event_thread(void *arg)
 			break;
 		}
 	}
-	release_all(dev);
+	gt911_core_stop(&dev->core);
 	return (NULL);
 }
 
@@ -848,7 +793,10 @@ open_sim(struct gt911_dev *dev)
 	return (0);
 }
 
-/* Starts the sim_script scenario, timed from now. */
+/*
+ * Starts the sim_script scenario, timed from now. It starts before the
+ * chip does, so a scenario can begin with the panel unplugged.
+ */
 static int
 start_sim_script(struct gt911_dev *dev)
 {
@@ -915,139 +863,39 @@ close_backend(struct gt911_dev *dev)
 }
 
 /*
- * The start sequence: reset with address selection, probe, configuration
- * if allowed, ESD check armed. Logs why it failed. mtouch's thread.
+ * Sets up the driver core and starts the chip. A chip that does not
+ * answer leaves the core in RECOVERY, which is not an error. Returns 0,
+ * or an error after logging it.
  */
 static int
-start_chip(struct gt911_dev *dev)
+start_core(struct gt911_dev *dev)
 {
-	const struct gt911_opts *o = &dev->opts;
-	struct gt911_info *info = &dev->info;
-	struct gt911_cfg cfg;
-	char st[32];
+	struct gt911_core_hooks h = {
+		.packet = h_packet,
+		.geometry = h_geometry,
+		.int_arm = h_int_arm,
+		.poll = h_poll,
+		.bus_reset = NULL,
+		.xfer_detail = NULL,
+		.log = h_log,
+		.now_ms = h_now_ms,
+		.arg = dev,
+	};
+	struct gt911_core_cfg cc;
 	int error;
 
-	memset(&cfg, 0, sizeof(cfg));
-	cfg.addr = (uint8_t)o->addr;
-	cfg.cfg_write = o->cfg_write != 0;
-	cfg.x_max = (uint16_t)o->x_max;
-	cfg.y_max = (uint16_t)o->y_max;
-	/* Without cfg_write, max_touch only limits what is reported. */
-	cfg.touch_num = o->cfg_write != 0 ? (uint8_t)o->max_touch : 0;
-	cfg.int_mode = o->int_mode;
-	if ((error = gt911_init(&dev->chip, dev->ops, dev->ops_arg, &cfg)) !=
-	    0) {
+	if (dev->opts.backend == GT911_BACKEND_I2C) {
+		h.bus_reset = h_bus_reset;
+		h.xfer_detail = h_xfer_detail;
+	}
+	core_cfg(&dev->opts, &cc);
+	error = gt911_core_init(&dev->core, &cc, dev->ops, dev->ops_arg, &h);
+	if (error != 0) {
 		mtouch_error(GT911_DEVNAME, "bad settings: %s",
 		    strerror(error));
 		return (error);
 	}
-	if ((error = gt911_reset(&dev->chip)) != 0) {
-		mtouch_error(GT911_DEVNAME, "reset failed: %s",
-		    strerror(error));
-		return (error);
-	}
-
-	error = gt911_probe(&dev->chip, info);
-	if (error == ENODEV) {
-		mtouch_error(GT911_DEVNAME,
-		    "not a GT911: product ID %02x %02x %02x %02x",
-		    (uint8_t)info->product[0], (uint8_t)info->product[1],
-		    (uint8_t)info->product[2], (uint8_t)info->product[3]);
-		return (error);
-	}
-	if (error == EBADMSG) {
-		/* The chip still reports; only its configuration is suspect. */
-		mtouch_warn(GT911_DEVNAME,
-		    "the chip's configuration is not valid (version %u, "
-		    "%ux%u, %u points)",
-		    info->cfg_version, info->x_max, info->y_max,
-		    info->touch_num);
-	} else if (error != 0) {
-		mtouch_error(GT911_DEVNAME,
-		    "no answer at 0x%02x or 0x%02x: %s%s", GT911_ADDR_LOW,
-		    GT911_ADDR_HIGH, strerror(error),
-		    i2c_status(dev, st, sizeof(st)));
-		return (error);
-	}
-	if (info->addr != o->addr)
-		mtouch_warn(GT911_DEVNAME,
-		    "the chip answered at 0x%02x, not 0x%02x: check the INT "
-		    "wire",
-		    info->addr, o->addr);
-
-	error = gt911_configure(&dev->chip, info);
-	if (error != 0) {
-		mtouch_error(GT911_DEVNAME, "configuration write failed: %s",
-		    strerror(error));
-		return (error);
-	}
-	if (info->cfg_written)
-		mtouch_info(GT911_DEVNAME,
-		    "configuration written: version %u, %ux%u, %u points, "
-		    "INT mode %u",
-		    info->cfg_version, info->x_max, info->y_max,
-		    info->touch_num, info->int_mode);
-
-	if ((error = gt911_esd_arm(&dev->chip)) != 0) {
-		mtouch_error(GT911_DEVNAME, "arming the ESD check failed: %s",
-		    strerror(error));
-		return (error);
-	}
-	return (0);
-}
-
-/*
- * Sets up the contact slots and the size reported to mtouch from what
- * the chip reported and the options. Returns 0, or EINVAL if the size is
- * unknown.
- */
-static int
-setup_contacts(struct gt911_dev *dev)
-{
-	const struct gt911_opts *o = &dev->opts;
-	struct gt911_xform xf;
-	uint16_t h, w;
-	uint8_t n;
-
-	memset(&xf, 0, sizeof(xf));
-	xf.x_max = dev->info.x_max;
-	xf.y_max = dev->info.y_max;
-	xf.swap_xy = o->swap_xy != 0;
-	xf.invert_x = o->invert_x != 0;
-	xf.invert_y = o->invert_y != 0;
-	n = dev->info.touch_num;
-	if (n == 0 || n > GT911_MAX_POINTS)
-		n = GT911_MAX_POINTS;
-	if (o->max_touch != 0 && o->max_touch < n)
-		n = (uint8_t)o->max_touch;
-	gt911_contacts_init(&dev->contacts, n, &xf);
-
-	gt911_xform_size(&xf, &w, &h);
-	dev->width = o->width != 0 ? (uint16_t)o->width : w;
-	dev->height = o->height != 0 ? (uint16_t)o->height : h;
-	if (dev->width == 0 || dev->height == 0) {
-		mtouch_error(GT911_DEVNAME,
-		    "the chip reports no resolution: set width and height");
-		return (EINVAL);
-	}
-	return (0);
-}
-
-/*
- * The edge to wait for. A level-triggered INT mode still has an edge
- * when INT becomes active, so low level waits for the falling edge and
- * high level for the rising edge (PG 3.2, Module_Switch1).
- */
-static enum gt911_qnx_edge
-int_edge(uint8_t int_mode)
-{
-	switch (int_mode) {
-	case GT911_SW1_INT_RISING:
-	case GT911_SW1_INT_HIGH:
-		return (GT911_QNX_EDGE_RISING);
-	default:
-		return (GT911_QNX_EDGE_FALLING);
-	}
+	return (gt911_core_start(&dev->core));
 }
 
 static int
@@ -1077,31 +925,44 @@ start_thread(struct gt911_dev *dev)
 static void
 log_started(const struct gt911_dev *dev)
 {
-	const struct gt911_info *i = &dev->info;
-	const char *edge;
+	const struct gt911_core *c = &dev->core;
+	const struct gt911_info *i = &c->info;
+	const char *edge, *on;
 
-	edge = dev->edge == GT911_QNX_EDGE_RISING ? "rising" : "falling";
+	if (c->sm.state != GT911_ST_RUN) {
+		mtouch_warn(GT911_DEVNAME,
+		    "GT911 not answering yet; until it does, mtouch gets "
+		    "%ux%u, %u points; driver %s",
+		    c->width, c->height, c->contacts.nslots, GT911_VERSION);
+		return;
+	}
+	edge = c->edge == GT911_EDGE_RISING ? "rising" : "falling";
+	on = dev->opts.backend == GT911_BACKEND_SIM ? "the simulator" :
+						      dev->opts.i2c;
 	if (dev->opts.backend == GT911_BACKEND_SIM)
 		mtouch_info(GT911_DEVNAME,
-		    "GT911 fw %04x at 0x%02x on the simulator, %ux%u, %u "
-		    "points, INT %s, driver %s",
-		    i->fw_version, i->addr, dev->width, dev->height,
-		    dev->contacts.nslots, edge, GT911_VERSION);
+		    "GT911 fw %04x at 0x%02x on %s, %ux%u, %u points, INT %s, "
+		    "driver %s",
+		    i->fw_version, i->addr, on, c->width, c->height,
+		    c->contacts.nslots, edge, GT911_VERSION);
 	else
 		mtouch_info(GT911_DEVNAME,
 		    "GT911 fw %04x at 0x%02x on %s, %ux%u, %u points, INT %s "
 		    "on GPIO%u, driver %s",
-		    i->fw_version, i->addr, dev->opts.i2c, dev->width,
-		    dev->height, dev->contacts.nslots, edge, dev->opts.int_gpio,
+		    i->fw_version, i->addr, on, c->width, c->height,
+		    c->contacts.nslots, edge, dev->opts.int_gpio,
 		    GT911_VERSION);
 }
 
 /*
  * Called by mtouch, on its own thread, when it loads the plug-in. options
  * is the "options" value of the mtouch.conf section, or NULL. Starts the
- * chip, attaches to mtouch and starts the event thread. Returns the
- * device handle that mtouch passes to mtouch_driver_fini(), or NULL after
- * logging why the driver did not start.
+ * chip, attaches to mtouch and starts the event thread. A chip that does
+ * not answer yet does not stop it: the driver retries on every tick and
+ * tells mtouch the real size once the chip answers. Returns the device
+ * handle that mtouch passes to mtouch_driver_fini(), or NULL after
+ * logging why the driver did not start (bad options, not a GT911, no
+ * size known, or no system resources).
  */
 void *
 mtouch_driver_init(const char *options)
@@ -1142,35 +1003,24 @@ mtouch_driver_init(const char *options)
 	else
 #endif
 		error = open_i2c(dev);
-	if (error != 0 || start_chip(dev) != 0 || setup_contacts(dev) != 0)
+	if (error != 0)
 		goto out_close;
 #ifdef GT911_SIM
 	if (dev->sd != NULL && start_sim_script(dev) != 0)
 		goto out_close;
 #endif
+	/*
+	 * The core arms the INT event when the chip starts. Events that
+	 * arrive before the thread runs wait on the channel.
+	 */
+	if (start_core(dev) != 0)
+		goto out_close;
 
-	memset(&params, 0, sizeof(params));
-	params.capabilities = MTOUCH_CAPABILITIES_CONTACT_ID |
-	    MTOUCH_CAPABILITIES_COORDS | MTOUCH_CAPABILITIES_CONTACT_COUNT;
-	params.flags = 0;
-	params.max_touchpoints = dev->contacts.nslots;
-	params.width = dev->width;
-	params.height = dev->height;
+	fill_params(dev, &params);
 	dev->mtouch = mtouch_driver_attach(&params, &funcs);
 	if (dev->mtouch == NULL) {
 		mtouch_error(GT911_DEVNAME, "cannot attach to mtouch");
 		goto out_close;
-	}
-
-	/*
-	 * Events that arrive before the thread runs wait on the channel.
-	 * The ESD check needs no tick right away: it was just armed.
-	 */
-	dev->edge = int_edge(dev->info.int_mode);
-	if ((error = int_arm(dev, dev->edge)) != 0) {
-		mtouch_error(GT911_DEVNAME, "cannot arm the INT event: %s",
-		    strerror(error));
-		goto out_detach;
 	}
 	if ((error = gt911_qnx_tick_start(dev->q, GT911_TICK_MS)) != 0) {
 		mtouch_error(GT911_DEVNAME, "cannot start the tick timer: %s",
@@ -1223,7 +1073,7 @@ mtouch_driver_fini(void *arg)
 	}
 	pthread_join(dev->thread, NULL);
 	mtouch_driver_detach(dev->mtouch);
-	log_counters(dev);
+	gt911_core_log_counters(&dev->core);
 	close_backend(dev);
 	free(dev);
 }

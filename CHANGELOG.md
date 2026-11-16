@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A build with the simulated GT911 inside the plug-in (`make SIM=1`,
   option `backend=sim`): scenario files and a control file give mtouch
   and Screen touches and faults without a touch panel.
+- Recovery: the driver lifts every finger and sets the chip up again
+  when the panel stops answering or is unplugged, when the chip
+  re-initialises itself, when SDA is held low and when INT storms;
+  it reads the reports on a timer while INT edges do not arrive. A
+  panel that is not there at start-up does not stop the driver: it
+  starts once the panel answers. State changes and counters are
+  logged.
 - Documentation: configuration and options (`docs/usage.md`) and tests
   (`docs/testing.md`).
 

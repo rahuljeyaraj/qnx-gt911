@@ -28,8 +28,8 @@
 #   int_mode        INT mode to write (with cfg_write=1): 0 rising edge,
 #                   1 falling edge, 2 low level, 3 high level
 #   priority=21     priority of the driver's thread, 1-255
-#   verbose=0       1: log the settings at start-up and the counters
-#                   when they change
+#   verbose=0       1: log the settings at start-up, and the counters
+#                   once a second when a fault counter has changed
 #   backend=i2c     sim: use the simulated controller instead (only in a
 #                   build with SIM=1); i2c, addr, int_gpio and rst_gpio
 #                   are then not used

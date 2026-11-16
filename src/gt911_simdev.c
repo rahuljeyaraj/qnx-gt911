@@ -76,9 +76,11 @@ gt911_simdev_init(struct gt911_simdev *sd, const struct gt911_simdev_hooks *h)
 }
 
 /*
- * Parses the scenario in the len bytes of text and starts playing it now.
- * Returns 0, or the error of sim_script_parse() with the bad line's
- * number in *bad_line; the scenario playing before is then kept.
+ * Parses the scenario in the len bytes of text and starts playing it now:
+ * lines due at once run here, so a scenario that starts with "0 mute"
+ * has the panel unplugged before the driver first talks to it. Returns 0,
+ * or the error of sim_script_parse() with the bad line's number in
+ * *bad_line; the scenario playing before is then kept.
  */
 int
 gt911_simdev_script(struct gt911_simdev *sd, const char *text, size_t len,
@@ -92,6 +94,7 @@ gt911_simdev_script(struct gt911_simdev *sd, const char *text, size_t len,
 	sync_clock(sd);
 	sd->script = sc;
 	sim_script_start(&sd->script, &sd->sim);
+	(void)sim_script_run(&sd->script, &sd->sim);
 	return (0);
 }
 

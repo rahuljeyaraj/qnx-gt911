@@ -48,9 +48,11 @@ NM	= ntoaarch64-nm
 # Each source file is built with one of two flag sets:
 #   QNX   mtouch glue, QNX platform code and tools; QNX OS and mtouch
 #         (input/) headers
-#   PORT  portable C99; no OS headers, also built by the host tests
+#   PORT  portable C99; only standard C headers, also built by the host
+#         tests
 QNX_SRCS = src/gt911_mtouch.c src/gt911_qnx.c
-PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_report.c \
+PORT_SRCS = src/gt911.c src/gt911_contacts.c src/gt911_core.c \
+	src/gt911_report.c src/gt911_state.c \
 	$(if $(SIM_SRCS),src/gt911_simdev.c)
 
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I$(RPI_GPIO_INC)
