@@ -8,6 +8,6 @@
 #ifndef GT911_VERSION_H
 #define GT911_VERSION_H
 
-#define GT911_VERSION "0.0.0"
+#define GT911_VERSION "0.1.0"
 
 #endif /* GT911_VERSION_H */
