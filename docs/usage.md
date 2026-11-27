@@ -125,8 +125,8 @@ the one connected to Screen. As root:
 4. To go back, stop that mtouch by its pid and start the system's one
    again exactly as it was started.
 
-Stop the driver's mtouch while no finger is on the panel; see "Known
-limitations".
+Stop the driver's mtouch while no finger is on the panel; see the
+[known limitations](../README.md#known-limitations).
 
 ### Running under plms
 
@@ -274,12 +274,8 @@ The counters after each change say how many of each fault were seen.
 
 ## Known limitations
 
-- The driver lifts the fingers that are down when mtouch unloads it. If
-  mtouch ends without unloading the driver, for example when it
-  crashes, a finger that was down then can stay down in Screen until
-  the next touch on the same contact ID, and the INT and RESET pins
-  stay as the driver set them.
-- One GT911 per mtouch section.
+The known limitations are listed in the
+[README](../README.md#known-limitations).
 
 ## The simulator build
 

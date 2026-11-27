@@ -126,7 +126,7 @@ every write goes to the chip's flash.
 | `src/gt911_core.c`, `.h` | the driver core and its hooks |
 | `src/gt911_state.c`, `.h` | states, events, actions |
 | `src/gt911_contacts.c`, `.h` | contact slots and the mounting transform |
-| `src/gt911.c`, `.h` | the GT911 protocol (ported from Zephyr's `input_gt911.c`) |
+| `src/gt911.c`, `.h` | the GT911 protocol (ported from Zephyr's `input_gt911.c`; see [porting.md](porting.md)) |
 | `src/gt911_report.c`, `.h` | configuration checksum and report parsing |
 | `src/gt911_reg.h` | GT911 registers and fields |
 | `src/gt911_qnx.c`, `.h` | QNX I2C, rpi_gpio, pulses and timers |
