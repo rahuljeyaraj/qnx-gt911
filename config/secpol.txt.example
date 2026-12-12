@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Security policy rules for an mtouch that runs the GT911 driver, for a
+# QNX 8.0 system where a policy is in force. Put them in your own policy,
+# which secpolcompile compiles. docs/usage.md says how to start mtouch
+# with its type.
+#
+# The rules use these types of the rest of the policy. Change the names
+# to the ones it has, and declare them before these rules.
+#
+#   slogger2_t    slogger2, for the log
+#   devb_t        the driver of the disk that the files are on
+#   i2c1_t        the I2C driver of the GT911's bus
+#   rpi_gpio_t    rpi_gpio, for INT and RESET
+#   screen_t      Screen
+#
+# mtouch starts as root, because Screen gives only root the connection
+# that it needs. So the rights below are for root, without "nonroot".
+
+type mtouch_t;
+# mtouch changes to this type after its start.
+type mtouch_t__run;
+derive_type mtouch_t run mtouch_t__run;
+
+allow_attach mtouch_t /dev/mtouch/*;
+allow mtouch_t self:ability {
+    # Attaches a path and takes connections.
+    pathspace
+    public_channel
+    # Loads shared libraries, among them this driver.
+    prot_exec
+    map_fixed
+    settypeid:mtouch_t__run
+    # mtouch itself asks for these two at its start.
+    rsrcdbmgr
+    io:0
+};
+allow mtouch_t { slogger2_t devb_t i2c1_t rpi_gpio_t screen_t
+    }:channel connect;
+
+# The user that -U names, 1000 here, and that user's groups: root (0),
+# sudo (27), screen (36), the five groups of the devices (521 to 525) and
+# abuild (2001), as "id qnxuser" shows them on the Raspberry Pi image.
+allow { mtouch_t mtouch_t__run } self:ability {
+    setuid:1000
+    setgid:0,27,36,521-525,1000,2001
+};

@@ -188,6 +188,31 @@ again.
 In debug mode (`-d`), mtouch does not connect to Screen and can run as
 that user from the start.
 
+### Running with a security policy
+
+A QNX security policy gives a process a type, and its rules say what a
+process of that type may do.
+[config/secpol.txt.example](../config/secpol.txt.example) has the rules
+for an mtouch that runs this driver, with the type `mtouch_t` and a
+comment for each right. Put them in your own policy and compile that with
+`secpolcompile`. With the policy in force, start mtouch as root with its
+type:
+
+```sh
+on -T mtouch_t mtouch -c <dir>/mtouch.conf -U <user> &
+```
+
+- mtouch still starts as root, for its connection to Screen, and switches
+  to the `-U` user. Root has only the rights of the type here.
+- mtouch changes to the type `mtouch_t__run` after its start.
+  `pidin -f an_U` shows the type and the user.
+- The type needs no right to the hardware. The driver reaches the GT911
+  through the I2C driver and `rpi_gpio`.
+- The type needs `setuid` and `setgid` for the `-U` user and all its
+  groups. `id <user>` shows them.
+- Under `plms`, put `stype = "mtouch_t"` in the task. Without a policy
+  `plms` ignores it.
+
 ### Starting at boot
 
 On the Raspberry Pi 4 Quick Start Target Image, the system starts its

@@ -53,5 +53,7 @@ The first release.
   machine and the driver core against a simulated GT911 (`make check`),
   and documents on building, wiring, usage, the architecture, the port
   and testing in `docs/`.
+- `config/secpol.txt.example`, the rules for an mtouch with this driver in
+  a QNX security policy, and how to start it with its type.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-gt911/commits/main
