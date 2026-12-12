@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="970" height="900" viewBox="0 0 970 900">
+<!--
+SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+SPDX-License-Identifier: Apache-2.0
+-->
+<style>
+text{font-family:"Segoe UI",Arial,sans-serif;fill:#1f2933}
+.title{font-size:20px;font-weight:600}
+.label{font-size:18px;font-weight:600}
+.box{font-size:17px;font-weight:600}
+.small{font-size:14px;fill:#52606d}
+.origin{font-size:15px;font-weight:600;fill:#2b7a4b}
+.tag{font-size:15px;font-weight:600;fill:#52606d;paint-order:stroke;stroke-width:5px;stroke-linejoin:round}
+.leg{font-size:16px;fill:#3e4c59}
+</style>
+<rect width="970" height="900" fill="#ffffff"/>
+<rect x="50" y="40" width="870" height="602" rx="12" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="74" y="72" text-anchor="start" class="title">mtouch, QNX's touch service</text>
+<rect x="80" y="92" width="810" height="58" rx="8" fill="#d3e4f8" stroke="#1f5aa6" stroke-width="2"/>
+<text x="485.0" y="117.0" text-anchor="middle" class="box">mtouch framework</text>
+<text x="485.0" y="139.0" text-anchor="middle" class="small">passes each touch to Screen</text>
+<rect x="80" y="188" width="810" height="430" rx="12" fill="#faf8ff" stroke="#6b4fbb" stroke-width="2"/>
+<text x="866" y="217" text-anchor="end" class="label">libmtouch-gt911.so</text>
+<rect x="110" y="232" width="430" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="325.0" y="260.0" text-anchor="middle" class="box">Plug-in glue</text>
+<text x="325.0" y="282.0" text-anchor="middle" class="small">options, callbacks, event thread</text>
+<rect x="110" y="330" width="430" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="325.0" y="358.0" text-anchor="middle" class="box">Driver core</text>
+<text x="325.0" y="380.0" text-anchor="middle" class="small">reads reports, tracks fingers</text>
+<rect x="600" y="330" width="270" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="735.0" y="358.0" text-anchor="middle" class="box">State machine</text>
+<text x="735.0" y="380.0" text-anchor="middle" class="small">recovery after a fault</text>
+<rect x="110" y="428" width="760" height="64" rx="8" fill="#e7f5ec" stroke="#2b7a4b" stroke-width="2"/>
+<text x="325" y="456.0" text-anchor="middle" class="box">GT911 protocol</text>
+<text x="325" y="478.0" text-anchor="middle" class="small">reset, probe, configuration</text>
+<text x="850" y="466.0" text-anchor="end" class="origin">from Zephyr</text>
+<rect x="110" y="526" width="430" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="325.0" y="554.0" text-anchor="middle" class="box">QNX platform layer</text>
+<text x="325.0" y="576.0" text-anchor="middle" class="small">I2C, pins and timers</text>
+<rect x="600" y="526" width="270" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="735.0" y="554.0" text-anchor="middle" class="box">Simulated chip</text>
+<text x="735.0" y="576.0" text-anchor="middle" class="small">in place of the real chip, for tests</text>
+<path d="M 325 160 L 325 222" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 325 150 L 318 162 L 332 162 Z" fill="#7b8794"/>
+<path d="M 325 232 L 332 220 L 318 220 Z" fill="#7b8794"/>
+<path d="M 325 306 L 325 320" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 325 296 L 318 308 L 332 308 Z" fill="#7b8794"/>
+<path d="M 325 330 L 332 318 L 318 318 Z" fill="#7b8794"/>
+<path d="M 550 362.0 L 590 362.0" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 540 362.0 L 552 369.0 L 552 355.0 Z" fill="#7b8794"/>
+<path d="M 600 362.0 L 588 355.0 L 588 369.0 Z" fill="#7b8794"/>
+<path d="M 325 404 L 325 418" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 325 394 L 318 406 L 332 406 Z" fill="#7b8794"/>
+<path d="M 325 428 L 332 416 L 318 416 Z" fill="#7b8794"/>
+<path d="M 325 502 L 325 516" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 325 492 L 318 504 L 332 504 Z" fill="#7b8794"/>
+<path d="M 325 526 L 332 514 L 318 514 Z" fill="#7b8794"/>
+<path d="M 735 502 L 735 516" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 735 492 L 728 504 L 742 504 Z" fill="#7b8794"/>
+<path d="M 735 526 L 742 514 L 728 514 Z" fill="#7b8794"/>
+<path d="M 210 600 L 210 694" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 210 590 L 203 602 L 217 602 Z" fill="#7b8794"/>
+<path d="M 210 704 L 217 692 L 203 692 Z" fill="#7b8794"/>
+<text x="224" y="677" text-anchor="start" class="tag" style="stroke:#ffffff">messages</text>
+<path d="M 440 600 L 440 694" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 440 590 L 433 602 L 447 602 Z" fill="#7b8794"/>
+<path d="M 440 704 L 447 692 L 433 692 Z" fill="#7b8794"/>
+<text x="454" y="677" text-anchor="start" class="tag" style="stroke:#ffffff">messages, pulses</text>
+<rect x="110" y="704" width="200" height="60" rx="8" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="210.0" y="730.0" text-anchor="middle" class="box">i2c-bcm2711</text>
+<text x="210.0" y="752.0" text-anchor="middle" class="small">I2C</text>
+<rect x="340" y="704" width="200" height="60" rx="8" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="440.0" y="730.0" text-anchor="middle" class="box">rpi_gpio</text>
+<text x="440.0" y="752.0" text-anchor="middle" class="small">pins</text>
+<path d="M 210 774 L 210 810" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 210 764 L 203 776 L 217 776 Z" fill="#7b8794"/>
+<path d="M 210 820 L 217 808 L 203 808 Z" fill="#7b8794"/>
+<path d="M 440 774 L 440 810" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 440 764 L 433 776 L 447 776 Z" fill="#7b8794"/>
+<path d="M 440 820 L 447 808 L 433 808 Z" fill="#7b8794"/>
+<rect x="110" y="820" width="430" height="50" rx="8" fill="#ffffff" stroke="#5f6b7a" stroke-width="2"/>
+<text x="325.0" y="851.0" text-anchor="middle" class="box">GT911</text>
+<rect x="640" y="714" width="26" height="20" rx="4" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="678" y="730" text-anchor="start" class="leg">This project</text>
+<rect x="640" y="752" width="26" height="20" rx="4" fill="#e7f5ec" stroke="#2b7a4b" stroke-width="2"/>
+<text x="678" y="768" text-anchor="start" class="leg">Ported open-source code</text>
+<rect x="640" y="790" width="26" height="20" rx="4" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="678" y="806" text-anchor="start" class="leg">QNX software</text>
+<rect x="640" y="828" width="26" height="20" rx="4" fill="#ffffff" stroke="#5f6b7a" stroke-width="2"/>
+<text x="678" y="844" text-anchor="start" class="leg">Chip</text>
+</svg>

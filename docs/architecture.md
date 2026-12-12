@@ -10,33 +10,18 @@ touch, and the state machine that recovers from faults.
 
 ## Layers
 
-```
- Screen application
-     ^  SCREEN_EVENT_MTOUCH_TOUCH, _MOVE, _RELEASE
- Screen
-     ^
- mtouch (QNX touch service): reads mtouch.conf, loads libmtouch-gt911.so
-     |  mtouch_driver_init(options), mtouch_driver_fini()
-     v
- +--------------------------------------------------------------------+
- | src/gt911_mtouch.c   plug-in glue: options, mtouch callbacks,       |
- |                      the event thread, the simulator files          |
- +--------------------------------------------------------------------+
- | src/gt911_core.c     driver core: start, report reads, ESD check,   |
- |                      carries out the state machine's actions        |
- | src/gt911_state.c    state machine: decisions only                  |
- | src/gt911_contacts.c track IDs to contact slots, releases,          |
- |                      swap and invert                                |
- +--------------------------------------------------------------------+
- | src/gt911.c          GT911 protocol: reset and address select,      |
- | src/gt911_report.c   probe, configuration, reports, ESD check       |
- +------------------ struct gt911_bus_ops ----------------------------+
- | src/gt911_qnx.c      QNX platform  | src/gt911_simdev.c + sim/       |
- |  I2C devctls, rpi_gpio pins,       |  the simulated GT911            |
- |  INT events, timers                |  (host tests, SIM=1 build)      |
- +------------------------------------+---------------------------------+
-```
+![The layers of libmtouch-gt911.so. It runs inside mtouch, QNX's touch service,
+which passes each touch to Screen. The plug-in glue holds the options, the
+callbacks and the event thread. The driver core reads the reports, tracks the
+fingers and works with a state machine that recovers from faults. The GT911
+protocol, ported from Zephyr, resets, probes and configures the chip. The QNX
+platform layer reaches the GT911 through messages to i2c-bcm2711 and rpi_gpio,
+and gets pulses from rpi_gpio. In tests, a simulated chip takes its
+place.](architecture.svg)
 
+- mtouch reads `mtouch.conf` and loads `libmtouch-gt911.so`. Screen gives
+  each touch to applications as `SCREEN_EVENT_MTOUCH_TOUCH`, `_MOVE` and
+  `_RELEASE` events.
 - Everything between the glue and the bus operations is plain C99 with
   no QNX headers. The host tests build it with gcc and run it against
   the simulated GT911, the driver core included: the tests drive it the
