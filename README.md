@@ -19,11 +19,11 @@ Raspberry Pi 4 Model B.
 ## Status
 
 0.1.0 is the first release. The driver is tested on the build machine
-against a simulated GT911, and it has run on the Raspberry Pi 4 in
-mtouch, with Screen and under `plms` with that simulated GT911 built in
-(`SIM=1`). Its I2C and GPIO code has been checked on the Pi with the
-check tool and a jumper wire, without a touch panel. It has not run
-with a real touch panel yet.
+against a simulated GT911. On the Raspberry Pi 4 it has run in mtouch
+with Screen, both with that simulated GT911 built in (`SIM=1`) and with
+a real 7" touch glass. On the glass it tracks five fingers, and taps and
+drags reach a Screen application. Recovery from faults and running under
+`plms` have been checked with the simulated GT911 only.
 
 The versions follow [Semantic Versioning](https://semver.org/). What
 they cover: the plug-in's name (`driver = gt911`), its options in
@@ -43,7 +43,7 @@ SDP and board. Until 1.0 these may still change between minor versions;
 
 Tested with: QNX SDP 8.0 and the QNX SDP 8.0 Quick Start Target Image
 for the Raspberry Pi 4, on a Raspberry Pi 4 Model B, with the simulated
-GT911. Touch panel: not tested yet. Wiring:
+GT911 and with a DWIN TPC070T0050G01V1 touch glass. Wiring:
 [docs/hardware-setup.md](docs/hardware-setup.md).
 
 ## Quick start
@@ -114,10 +114,11 @@ and the simulator build. The other documents:
 
 ## Known limitations
 
-- The driver has not run with a real touch panel yet: its GT911 code is
-  tested against the simulated GT911 only. Some details the GT911
-  programming guide leaves open are the simulated chip's own choice
-  (marked "Not in the PG" in [sim/gt911_sim.h](sim/gt911_sim.h) and
+- The driver has run with one touch glass. Recovery, for example from an
+  unplugged panel, has been checked against the simulated GT911 only.
+- Some details the GT911 programming guide leaves open are the simulated
+  chip's own choice (marked "Not in the PG" in
+  [sim/gt911_sim.h](sim/gt911_sim.h) and
   [sim/gt911_sim.c](sim/gt911_sim.c)).
 - GT911 only: the driver does not start on another Goodix chip.
 - One GT911 per mtouch section.
